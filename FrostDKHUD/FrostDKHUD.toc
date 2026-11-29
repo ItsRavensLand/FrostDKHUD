@@ -1,8 +1,8 @@
 ## Interface: 30300
 ## Title: FrostDKHUD
-## Notes: Frost Death Knight combat HUD, spell alert and options for ElvUI 6.09.
+## Notes: Frost Death Knight next-action rotation alert, HUD icons and disease tracking for ElvUI 6.09.
 ## Author: Pathfinder
-## Version: 2.0.0
+## Version: 3.0.0
 ## RequiredDeps: ElvUI
 ## X-Category: Class
 

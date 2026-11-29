@@ -1,5 +1,5 @@
 --[[--------------------------------------------------------------------------
-	FrostDKHUD - Frost Death Knight combat HUD, spell alert and options.
+	FrostDKHUD - Frost Death Knight combat HUD, next-action alert and options.
 	For ElvUI 6.09 on World of Warcraft 3.3.5a (Interface 30300), Lua 5.1.
 --------------------------------------------------------------------------]]
 
@@ -10,13 +10,18 @@ E.FrostDKHUD = HUD
 
 local format = string.format
 local abs, ceil, floor, max, sin = math.abs, math.ceil, math.floor, math.max, math.sin
-local tinsert = table.insert
 local GetTime = GetTime
 local GetSpellInfo = GetSpellInfo
 local GetSpellCooldown = GetSpellCooldown
 local UnitAura = UnitAura
+local UnitDebuff = UnitDebuff
 local UnitPower = UnitPower
+local UnitHealth = UnitHealth
+local UnitHealthMax = UnitHealthMax
+local UnitExists = UnitExists
+local UnitIsDeadOrGhost = UnitIsDeadOrGhost
 local UnitAffectingCombat = UnitAffectingCombat
+local IsSpellInRange = IsSpellInRange
 local GetRuneCooldown = GetRuneCooldown
 local GetRuneType = GetRuneType
 local InCombatLockdown = InCombatLockdown
@@ -28,6 +33,8 @@ local RUNE_BLOOD, RUNE_UNHOLY, RUNE_FROST, RUNE_DEATH = 1, 2, 3, 4
 local TICK_INTERVAL = 0.1
 local SHAKE_SPEED = 14
 local SHAKE_AMPLITUDE = 2.5
+local DISEASE_ALERT_THRESHOLD = 3.0
+local OBLITERATE_RP_LIMIT = 85
 
 local AURAS = {
 	{
@@ -70,13 +77,33 @@ for _, def in ipairs(AURAS) do
 	AURA_BY_KEY[def.key] = def
 end
 
-local SPELLS = {
-	frostStrike = { label = "FROST STRIKE", color = "frostStrike" },
-	howlingBlast = { label = "HOWLING BLAST", color = "howlingBlast" },
+local DISEASES = {
+	{
+		key = "frostFever",
+		name = "Frost Fever",
+		aliases = { "Frost Fever" },
+		spellID = 55095,
+		maxDuration = 15,
+	},
+	{
+		key = "bloodPlague",
+		name = "Blood Plague",
+		aliases = { "Blood Plague" },
+		spellID = 55078,
+		maxDuration = 15,
+	},
+}
+
+local ALERTS = {
+	icebound = { label = "USE ICEBOUND FORTITUDE", color = "icebound" },
+	deathPact = { label = "DEATH PACT", color = "deathPact" },
+	pestilence = { label = "REFRESH WITH PESTILENCE", color = "pestilence" },
+	frostStrikeDump = { label = "DUMP: FROST STRIKE", color = "frostStrike" },
+	killingMachine = { label = "CRIT: FROST STRIKE", color = "frostStrike" },
+	howlingBlast = { label = "FREE: HOWLING BLAST", color = "howlingBlast" },
 	obliterate = { label = "OBLITERATE", color = "obliterate" },
 	bloodStrike = { label = "BLOOD STRIKE", color = "bloodStrike" },
 	hornOfWinter = { label = "HORN OF WINTER", color = "hornOfWinter" },
-	unbreakableArmor = { label = "UNBREAKABLE ARMOR", color = "unbreakableArmor" },
 }
 
 local SOUNDS = {
@@ -96,26 +123,34 @@ local SOUND_KEYS = {
 
 -- ElvUI profile defaults. These are merged into the profile before login.
 P.FrostDKHUD = {
+	general = {
+		enabled = true,
+		rangeCheck = true,
+		lowHPThreshold = 35,
+	},
 	alert = {
 		enabled = true,
 		font = "PT Sans Narrow",
 		fontSize = 26,
 		outline = "OUTLINE",
-		style = "ARROWS",
+		format = "[ %s ]",
 		combatOnly = true,
 		colors = {
+			icebound = { r = 0.35, g = 0.75, b = 1.00 },
+			deathPact = { r = 0.75, g = 0.45, b = 1.00 },
+			pestilence = { r = 0.60, g = 1.00, b = 0.40 },
 			frostStrike = { r = 0.30, g = 0.65, b = 1.00 },
 			howlingBlast = { r = 0.55, g = 0.90, b = 1.00 },
 			obliterate = { r = 0.90, g = 0.90, b = 0.90 },
 			bloodStrike = { r = 1.00, g = 0.25, b = 0.25 },
 			hornOfWinter = { r = 1.00, g = 0.82, b = 0.25 },
-			unbreakableArmor = { r = 1.00, g = 0.55, b = 0.15 },
 		},
 	},
 	hud = {
 		enabled = true,
 		iconSize = 40,
 		spacing = 4,
+		iconsPerRow = 4,
 		orientation = "HORIZONTAL",
 		timerPosition = "ABOVE",
 		icons = {
@@ -138,6 +173,7 @@ P.FrostDKHUD = {
 		wobble = true,
 		wobbleThreshold = 3.5,
 	},
+	customSpells = {},
 }
 
 local function FormatTime(seconds)
@@ -168,13 +204,16 @@ local function DurationColor(remaining, total, colors)
 	return low.r, low.g, low.b
 end
 
-local function FormatAlert(label, style)
-	if style == "ARROWS" then
-		return ">> " .. label .. " <<"
-	elseif style == "BRACKETS" then
+local function FormatAlert(label, pattern)
+	if type(pattern) ~= "string" or pattern == "" then
+		pattern = "[ %s ]"
+	end
+
+	local ok, text = pcall(format, pattern, label)
+	if not ok or type(text) ~= "string" then
 		return "[ " .. label .. " ]"
 	end
-	return label
+	return text
 end
 
 local function GetTexCoords()
@@ -231,16 +270,41 @@ local function NormalizeOrder(order)
 	return result
 end
 
+local function MergeDefaults(target, defaults)
+	for key, value in pairs(defaults) do
+		if type(value) == "table" then
+			local current = target[key]
+			if type(current) ~= "table" then
+				current = {}
+				target[key] = current
+			end
+			MergeDefaults(current, value)
+		elseif target[key] == nil then
+			target[key] = value
+		end
+	end
+end
+
 local function AuraActive(aura, now)
 	return aura.expiration and aura.expiration > (now or GetTime())
 end
 
+local function DebuffActive(debuff, now)
+	return debuff.expiration and debuff.expiration > (now or GetTime())
+end
+
 function HUD:GetDB()
 	if E.db then
-		if not E.db.FrostDKHUD then
-			E.db.FrostDKHUD = E:CopyTable({}, P.FrostDKHUD)
+		local db = E.db.FrostDKHUD
+		if not db then
+			db = E:CopyTable({}, P.FrostDKHUD)
+			E.db.FrostDKHUD = db
+		elseif self.dbTable ~= db then
+			-- Profiles saved before a new option existed still receive new defaults.
+			MergeDefaults(db, P.FrostDKHUD)
 		end
-		return E.db.FrostDKHUD
+		self.dbTable = db
+		return db
 	end
 	return P.FrostDKHUD
 end
@@ -258,6 +322,10 @@ function HUD:Initialize()
 
 	self.font = FetchFont("PT Sans Narrow")
 	self.auras = {}
+	self.debuffs = {}
+	self.customSlots = {}
+	self.customStates = {}
+	self.pendingCustom = { name = "", unit = "player", filter = "HELPFUL" }
 	self.scannedOnce = false
 	self.textElapsed = 0
 	self.tickElapsed = 0
@@ -267,6 +335,9 @@ function HUD:Initialize()
 
 	for _, def in ipairs(AURAS) do
 		self.auras[def.key] = { expiration = nil, duration = nil, count = 0, active = false, wasActive = false }
+	end
+	for _, def in ipairs(DISEASES) do
+		self.debuffs[def.key] = { expiration = nil, duration = nil, index = nil }
 	end
 
 	self:CreateHUD()
@@ -284,23 +355,26 @@ function HUD:Initialize()
 	self.driver = driver
 
 	self:RegisterEvent("PLAYER_ENTERING_WORLD", "Refresh")
+	self:RegisterEvent("PLAYER_TARGET_CHANGED", "OnTargetChanged")
 	self:RegisterEvent("UNIT_AURA", "OnUnitAura")
 	self:RegisterEvent("UNIT_RUNIC_POWER", "OnUnitPower")
+	self:RegisterEvent("UNIT_HEALTH", "OnUnitHealthChanged")
 	self:RegisterEvent("RUNE_POWER_UPDATE", "OnRuneUpdate")
 	self:RegisterEvent("RUNE_TYPE_UPDATE", "OnRuneUpdate")
 	self:RegisterEvent("PLAYER_REGEN_ENABLED", "OnCombatChanged")
 	self:RegisterEvent("PLAYER_REGEN_DISABLED", "OnCombatChanged")
 	self:ScheduleRepeatingTimer("ScanAuras", 1)
 
-	self:ApplyHUD()
-	self:ApplyAlert()
+	self:ApplyAll()
 	self:ScanAuras()
+	self:ScanTargetDebuffs()
+	self:ScanCustomAuras()
 	self:EvaluateRotation(true)
 end
 
 function HUD:CreateHUD()
 	local frame = CreateFrame("Frame", nil, E.UIParent)
-	frame:SetSize(200, 60)
+	frame:SetSize(200, 90)
 	frame:SetPoint("CENTER", E.UIParent, "CENTER", 0, -200)
 	frame:SetFrameStrata("MEDIUM")
 	frame:EnableMouse(false)
@@ -310,6 +384,9 @@ function HUD:CreateHUD()
 
 	for _, def in ipairs(AURAS) do
 		self:CreateWidget(def)
+	end
+	for _, def in ipairs(DISEASES) do
+		self:CreateDiseaseWidget(def)
 	end
 end
 
@@ -343,6 +420,7 @@ function HUD:CreateWidget(def)
 	texture:SetPoint("TOPLEFT", icon, "TOPLEFT", 1, -1)
 	texture:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", -1, 1)
 	texture:SetDesaturated(false)
+	texture:SetTexCoord(GetTexCoords())
 
 	local timer = icon:CreateFontString(nil, "OVERLAY")
 	timer:SetFont(self.font, 12, "OUTLINE")
@@ -377,12 +455,157 @@ function HUD:CreateWidget(def)
 	texture:SetTexture(def.iconPath)
 end
 
+function HUD:CreateDiseaseWidget(def)
+	local holder = CreateFrame("Frame", nil, self.frame)
+	holder:SetSize(22, 22)
+	holder:SetPoint("BOTTOMLEFT", self.frame, "BOTTOMLEFT", 0, 0)
+	holder:SetFrameLevel(self.frame:GetFrameLevel() + 1)
+	holder:EnableMouse(false)
+	holder:Hide()
+
+	local icon = CreateFrame("Frame", nil, holder)
+	icon:SetSize(22, 22)
+	icon:SetPoint("CENTER", holder, "CENTER", 0, 0)
+	icon:SetFrameLevel(holder:GetFrameLevel() + 1)
+	icon:EnableMouse(true)
+
+	if icon.CreateBackdrop then
+		icon:CreateBackdrop("Default")
+	else
+		icon:SetBackdrop({
+			bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+			edgeFile = "Interface\\Buttons\\WHITE8X8",
+			edgeSize = 1,
+		})
+		icon:SetBackdropColor(0, 0, 0, 0.8)
+		icon:SetBackdropBorderColor(0, 0, 0, 1)
+	end
+
+	local texture = icon:CreateTexture(nil, "ARTWORK")
+	texture:SetPoint("TOPLEFT", icon, "TOPLEFT", 1, -1)
+	texture:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", -1, 1)
+	texture:SetDesaturated(false)
+	texture:SetTexCoord(GetTexCoords())
+
+	local timer = icon:CreateFontString(nil, "OVERLAY")
+	timer:SetFont(self.font, 8, "OUTLINE")
+	timer:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", -1, 1)
+	timer:SetJustifyH("RIGHT")
+
+	icon:SetScript("OnEnter", function(owner)
+		HUD:ShowDebuffTooltip(def, owner)
+	end)
+	icon:SetScript("OnLeave", function()
+		GameTooltip:Hide()
+	end)
+
+	def.widget = {
+		holder = holder,
+		icon = icon,
+		texture = texture,
+		timer = timer,
+	}
+
+	local spellName, _, iconPath = GetSpellInfo(def.spellID)
+	def.spellName = spellName or def.name
+	def.iconPath = iconPath or "Interface\\Icons\\INV_Misc_QuestionMark"
+	texture:SetTexture(def.iconPath)
+end
+
+function HUD:CreateCustomWidget()
+	local holder = CreateFrame("Frame", nil, self.frame)
+	holder:SetSize(40, 40)
+	holder:SetPoint("BOTTOMLEFT", self.frame, "BOTTOMLEFT", 0, 0)
+	holder:SetFrameLevel(self.frame:GetFrameLevel() + 1)
+	holder:EnableMouse(false)
+	holder:Hide()
+
+	local icon = CreateFrame("Frame", nil, holder)
+	icon:SetSize(40, 40)
+	icon:SetPoint("CENTER", holder, "CENTER", 0, 0)
+	icon:SetFrameLevel(holder:GetFrameLevel() + 1)
+	icon:EnableMouse(true)
+
+	if icon.CreateBackdrop then
+		icon:CreateBackdrop("Default")
+	else
+		icon:SetBackdrop({
+			bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+			edgeFile = "Interface\\Buttons\\WHITE8X8",
+			edgeSize = 1,
+		})
+		icon:SetBackdropColor(0, 0, 0, 0.8)
+		icon:SetBackdropBorderColor(0, 0, 0, 1)
+	end
+
+	local texture = icon:CreateTexture(nil, "ARTWORK")
+	texture:SetPoint("TOPLEFT", icon, "TOPLEFT", 1, -1)
+	texture:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", -1, 1)
+	texture:SetDesaturated(false)
+	texture:SetTexCoord(GetTexCoords())
+
+	local timer = icon:CreateFontString(nil, "OVERLAY")
+	timer:SetFont(self.font, 12, "OUTLINE")
+	timer:SetPoint("BOTTOM", icon, "TOP", 0, 3)
+	timer:SetJustifyH("CENTER")
+
+	local stack = icon:CreateFontString(nil, "OVERLAY")
+	stack:SetFont(self.font, 10, "OUTLINE")
+	stack:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", -2, 1)
+	stack:SetJustifyH("RIGHT")
+	stack:Hide()
+
+	local widget = {
+		holder = holder,
+		icon = icon,
+		texture = texture,
+		timer = timer,
+		stack = stack,
+		shakeOffset = 0,
+	}
+
+	icon:SetScript("OnEnter", function(owner)
+		HUD:ShowCustomTooltip(widget, owner)
+	end)
+	icon:SetScript("OnLeave", function()
+		GameTooltip:Hide()
+	end)
+
+	return widget
+end
+
+function HUD:EnsureCustomSlots()
+	local list = self.db.customSpells or {}
+
+	for i = 1, #list do
+		local slot = self.customSlots[i]
+		if not slot then
+			slot = self:CreateCustomWidget()
+			self.customSlots[i] = slot
+		end
+
+		local entry = list[i]
+		slot.entry = entry
+		slot.index = i
+		slot.texture:SetTexture(entry.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+		self.customStates[i] = self.customStates[i] or { expiration = nil, duration = nil, count = 0 }
+	end
+
+	for i = #list + 1, #self.customSlots do
+		local slot = self.customSlots[i]
+		slot.holder:Hide()
+		slot.icon:Hide()
+		slot.entry = nil
+	end
+end
+
 function HUD:CreateAlert()
 	local frame = CreateFrame("Frame", nil, E.UIParent)
 	frame:SetSize(640, 50)
 	frame:SetPoint("TOP", E.UIParent, "TOP", 0, -140)
 	frame:SetFrameStrata("HIGH")
 	frame:EnableMouse(false)
+	frame:SetAlpha(1)
 
 	local text = frame:CreateFontString(nil, "OVERLAY")
 	text:SetPoint("CENTER")
@@ -417,6 +640,16 @@ function HUD:NormalizeAuraLookup()
 		self.auraLookup[def.spellName] = def
 		for _, alias in ipairs(def.aliases) do
 			self.auraLookup[alias] = def
+		end
+	end
+end
+
+function HUD:NormalizeDebuffLookup()
+	self.debuffLookup = self.debuffLookup or {}
+	for _, def in ipairs(DISEASES) do
+		self.debuffLookup[def.spellName] = def
+		for _, alias in ipairs(def.aliases) do
+			self.debuffLookup[alias] = def
 		end
 	end
 end
@@ -461,6 +694,132 @@ function HUD:ScanAuras()
 		end
 	end
 	self.scannedOnce = true
+
+	if self.customStates then
+		self:ScanCustomAuras()
+	end
+end
+
+function HUD:ScanTargetDebuffs()
+	if not self.debuffs then return end
+
+	if not self.debuffLookup then
+		self:NormalizeDebuffLookup()
+	end
+
+	for _, def in ipairs(DISEASES) do
+		local debuff = self.debuffs[def.key]
+		debuff.expiration = nil
+		debuff.duration = nil
+		debuff.index = nil
+	end
+
+	if not UnitExists("target") then return end
+
+	for i = 1, 40 do
+		local name, _, _, _, _, duration, expirationTime = UnitDebuff("target", i)
+		if not name then break end
+
+		local def = self.debuffLookup[name]
+		if def then
+			local debuff = self.debuffs[def.key]
+			debuff.expiration = expirationTime
+			debuff.duration = duration
+			debuff.index = i
+		end
+	end
+end
+
+function HUD:ScanCustomAuras()
+	if not self.customStates then return end
+
+	local db = self.db or self:GetDB()
+	local list = db.customSpells or {}
+
+	for i = 1, #list do
+		local entry = list[i]
+		local state = self.customStates[i]
+		if not state then
+			state = { expiration = nil, duration = nil, count = 0 }
+			self.customStates[i] = state
+		end
+
+		state.expiration = nil
+		state.duration = nil
+		state.count = 0
+		state.found = false
+
+		if entry.enabled ~= false then
+			for j = 1, 40 do
+				local name, _, _, count, _, duration, expirationTime = UnitAura(entry.unit, j, entry.filter)
+				if not name then break end
+				if name == entry.name then
+					state.expiration = expirationTime
+					state.duration = duration
+					state.count = count or 1
+					state.found = true
+					break
+				end
+			end
+		end
+	end
+end
+
+function HUD:FindCustomAuraIndex(entry)
+	for i = 1, 40 do
+		local name = UnitAura(entry.unit, i, entry.filter)
+		if not name then return nil end
+		if name == entry.name then
+			return i
+		end
+	end
+end
+
+function HUD:ShowCustomTooltip(widget, owner)
+	local entry = widget and widget.entry
+	if not entry then return end
+
+	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+
+	local index = self:FindCustomAuraIndex(entry)
+	if index then
+		GameTooltip:SetUnitAura(entry.unit, index, entry.filter)
+	else
+		GameTooltip:SetText(entry.name, 1, 1, 1)
+	end
+
+	local state = self.customStates[widget.index]
+	local now = GetTime()
+	local status, r, g, b
+	if state and state.found and (not state.expiration or state.expiration == 0 or state.expiration > now) then
+		if state.expiration and state.expiration > 0 then
+			status = format("Active - %s", FormatTime(state.expiration - now))
+		else
+			status = "Active"
+		end
+		r, g, b = 0, 1, 0
+	else
+		status = "Not found"
+		r, g, b = 0.7, 0.7, 0.7
+	end
+
+	GameTooltip:AddLine(" ")
+	GameTooltip:AddDoubleLine("Status", status, 1, 1, 1, r, g, b)
+	GameTooltip:Show()
+end
+
+function HUD:AreDiseasesExpiring()
+	if not self.debuffs then return false end
+
+	local now = GetTime()
+	for _, def in ipairs(DISEASES) do
+		local debuff = self.debuffs[def.key]
+		if DebuffActive(debuff, now) and (debuff.expiration - now) < DISEASE_ALERT_THRESHOLD then
+			return true
+		end
+	end
+
+	return false
 end
 
 function HUD:FindAuraIndex(def)
@@ -468,6 +827,18 @@ function HUD:FindAuraIndex(def)
 		local name = UnitAura("player", i, "HELPFUL")
 		if not name then return nil end
 		if name == def.spellName or self.auraLookup[name] == def then
+			return i
+		end
+	end
+end
+
+function HUD:FindDebuffIndex(def)
+	if not UnitExists("target") then return nil end
+
+	for i = 1, 40 do
+		local name = UnitDebuff("target", i)
+		if not name then return nil end
+		if name == def.spellName or self.debuffLookup[name] == def then
 			return i
 		end
 	end
@@ -514,6 +885,35 @@ function HUD:ShowTooltip(def, owner)
 	GameTooltip:Show()
 end
 
+function HUD:ShowDebuffTooltip(def, owner)
+	if not def then return end
+
+	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+
+	local index = self:FindDebuffIndex(def)
+	if index then
+		GameTooltip:SetUnitDebuff("target", index)
+	else
+		GameTooltip:SetText(def.spellName or def.name, 1, 1, 1)
+	end
+
+	local now = GetTime()
+	local debuff = self.debuffs and self.debuffs[def.key]
+	local status, r, g, b
+
+	if debuff and DebuffActive(debuff, now) then
+		status = format("Active - %s", FormatTime(debuff.expiration - now))
+		r, g, b = 0, 1, 0
+	else
+		status = "Missing on target"
+		r, g, b = 1, 0, 0
+	end
+
+	GameTooltip:AddLine(" ")
+	GameTooltip:AddDoubleLine("Status", status, 1, 1, 1, r, g, b)
+	GameTooltip:Show()
+end
+
 function HUD:IsSpellReady(spellID)
 	local name = GetSpellInfo(spellID)
 	if not name then return false end
@@ -548,44 +948,75 @@ function HUD:GetRunes()
 	return blood, frost, unholy, death
 end
 
+function HUD:IsInMeleeRange()
+	if not UnitExists("target") then return false end
+
+	self.frostStrikeName = self.frostStrikeName or GetSpellInfo(49143) or "Frost Strike"
+	return IsSpellInRange(self.frostStrikeName, "target") == 1
+end
+
 function HUD:GetRecommendation()
 	local auras = self.auras
 	if not auras then return nil end
 
+	local db = self.db
+	local maxHealth = UnitHealthMax("player") or 0
 	local runicPower = UnitPower("player", RUNIC_POWER) or 0
-	local blood, frost, unholy, death = self:GetRunes()
 
-	-- Death runes can substitute for either a frost or an unholy rune.
+	-- 1. Emergency survival.
+	if maxHealth > 0 and not UnitIsDeadOrGhost("player") then
+		local healthPercent = UnitHealth("player") / maxHealth * 100
+		if healthPercent < db.general.lowHPThreshold then
+			if runicPower >= 20 and self:IsSpellReady(48792) then
+				return "icebound"
+			elseif runicPower >= 40 and UnitExists("pet") and self:IsSpellReady(48743) then
+				return "deathPact"
+			end
+		end
+	end
+
+	-- 2. Disease refresh window.
+	if UnitExists("target") and self:AreDiseasesExpiring() then
+		return "pestilence"
+	end
+
+	-- 3. Runic power overcap prevention.
+	if runicPower >= OBLITERATE_RP_LIMIT then
+		return "frostStrikeDump"
+	end
+
+	-- 4-6. Proc and rune priorities.
+	if AuraActive(auras.killingMachine) then
+		return "killingMachine"
+	elseif AuraActive(auras.freezingFog) then
+		return "howlingBlast"
+	end
+
+	local blood, frost, unholy, death = self:GetRunes()
 	local canObliterate = (frost > 0 and unholy > 0)
 		or (death >= 2)
 		or (death >= 1 and (frost > 0 or unholy > 0))
 
-	if AuraActive(auras.killingMachine) then
-		return "frostStrike"
-	elseif runicPower >= 100 then
-		-- Never waste runic power at the cap.
-		return "frostStrike"
-	elseif AuraActive(auras.freezingFog) then
-		return "howlingBlast"
-	elseif canObliterate then
+	if canObliterate then
 		return "obliterate"
-	elseif blood > 0 and death < 2 then
-		-- Blood Strike burns blood runes into death runes via Blood of the North.
+	elseif blood > 0 then
 		return "bloodStrike"
-	elseif runicPower >= 40 then
-		-- Low-priority runic power dump so the bar does not stall.
-		return "frostStrike"
 	elseif not AuraActive(auras.hornOfWinter) then
 		return "hornOfWinter"
-	elseif UnitAffectingCombat("player")
-		and not AuraActive(auras.unbreakableArmor)
-		and self:IsSpellReady(51271) then
-		return "unbreakableArmor"
 	end
 end
 
 function HUD:EvaluateRotation(force)
 	if not self.alertFrame or not self.db then return end
+
+	local general = self.db.general
+	if not general.enabled then
+		self.alertKey = nil
+		if self.alertFrame:IsShown() then
+			self.alertFrame:Hide()
+		end
+		return
+	end
 
 	local db = self.db.alert
 	local key = db.enabled and self:GetRecommendation() or nil
@@ -599,17 +1030,25 @@ function HUD:EvaluateRotation(force)
 		return
 	end
 
-	local spell = SPELLS[key]
+	local spell = ALERTS[key]
 	local color = db.colors[spell.color] or db.colors.frostStrike
-	local text = FormatAlert(spell.label, db.style)
+	local text = FormatAlert(spell.label, db.format)
 
 	if force or key ~= self.alertKey then
 		self.alertKey = key
 		self.alertFrame.text:SetText(text)
 		self.alertFrame.text:SetTextColor(color.r, color.g, color.b)
-		self.alertFrame.text:SetScale(1)
+		self.alertFrame:SetScale(1)
+		self.alertScaled = false
 	end
 
+	local alpha = 1
+	if general.rangeCheck and key ~= "icebound" and key ~= "deathPact" then
+		if not self:IsInMeleeRange() then
+			alpha = 0.35
+		end
+	end
+	self.alertFrame:SetAlpha(alpha)
 	self.alertFrame:Show()
 end
 
@@ -638,79 +1077,135 @@ function HUD:ApplyHUD()
 
 	self.db = self:GetDB()
 	local db = self.db.hud
-	db.order = NormalizeOrder(db.order)
 
-	if not db.enabled then
+	if not self.db.general.enabled or not db.enabled then
 		self.frame:Hide()
 		return
 	end
 
-	local visible = {}
+	db.order = NormalizeOrder(db.order)
+	self:EnsureCustomSlots()
+
+	local trackers = {}
 	for _, key in ipairs(db.order) do
 		local def = AURA_BY_KEY[key]
 		if def and db.icons[key] ~= false then
-			visible[#visible + 1] = def
+			trackers[#trackers + 1] = { kind = "aura", def = def, size = db.iconSize }
 		end
 	end
 
-	if #visible == 0 then
-		self.frame:Hide()
-		return
+	local customVisible = {}
+	for i, entry in ipairs(self.db.customSpells or {}) do
+		if entry.enabled ~= false then
+			local slot = self.customSlots[i]
+			local entrySize = entry.iconSize and entry.iconSize > 0 and entry.iconSize or db.iconSize
+			trackers[#trackers + 1] = { kind = "custom", entry = entry, slot = slot, size = entrySize }
+			customVisible[i] = true
+		end
 	end
 
 	local size = db.iconSize
 	local spacing = db.spacing
 	local position = db.timerPosition
 	local horizontal = db.orientation == "HORIZONTAL"
-	local timerReserve = position ~= "CENTER" and (max(10, floor(size * 0.3)) + 6) or 0
+	local perRow = floor(tonumber(db.iconsPerRow) or 4)
+	perRow = max(1, math.min(10, perRow))
 
-	local width, height, startY
-	if horizontal then
-		width = #visible * size + (#visible - 1) * spacing
-		height = size + timerReserve
-		startY = position == "BELOW" and timerReserve or 0
-	else
-		width = size
-		height = #visible * size + (#visible - 1) * spacing + timerReserve
-		startY = position == "ABOVE" and timerReserve or 0
+	local maxSize = size
+	for _, tracker in ipairs(trackers) do
+		maxSize = max(maxSize, tracker.size)
 	end
+
+	local timerReserve = #trackers > 0 and position ~= "CENTER" and (max(10, floor(maxSize * 0.3)) + 6) or 0
+
+	local miniSize = max(16, floor(size * 0.55))
+	local miniSpacing = 2
+	local diseaseWidth = #DISEASES * miniSize + (#DISEASES - 1) * miniSpacing
+	local diseaseReserve = #trackers > 0 and (miniSize + 4) or miniSize
+
+	-- Build rows using the actual per-entry icon sizes, so custom size overrides
+	-- still align. With a uniform size this reduces to the documented formulas.
+	local rows = {}
+	for i = 1, #trackers, perRow do
+		local row = { items = {}, width = 0, height = 0 }
+		for j = i, math.min(i + perRow - 1, #trackers) do
+			local tracker = trackers[j]
+			row.items[#row.items + 1] = tracker
+			row.height = max(row.height, tracker.size)
+		end
+		for j, tracker in ipairs(row.items) do
+			row.width = row.width + tracker.size
+			if j > 1 then row.width = row.width + spacing end
+		end
+		rows[#rows + 1] = row
+	end
+
+	local gridWidth = 0
+	local gridHeight = 0
+	for r, row in ipairs(rows) do
+		gridWidth = max(gridWidth, row.width)
+		gridHeight = gridHeight + row.height
+		if r > 1 then gridHeight = gridHeight + spacing end
+	end
+
+	local width = max(gridWidth, diseaseWidth)
+	local height = gridHeight + timerReserve + diseaseReserve
 
 	self.frame:SetSize(width, height)
 	self.frame:Show()
 
+	local yCursor
+	if horizontal then
+		yCursor = diseaseReserve + (position == "BELOW" and timerReserve or 0)
+	else
+		yCursor = position == "ABOVE" and timerReserve or 0
+	end
+
+	for _, row in ipairs(rows) do
+		local x = 0
+		for _, tracker in ipairs(row.items) do
+			local widget = tracker.kind == "aura" and tracker.def.widget or tracker.slot
+			local centerOffset = (row.height - tracker.size) / 2
+
+			widget.holder:SetSize(tracker.size, tracker.size)
+			widget.holder:Show()
+			widget.holder:ClearAllPoints()
+			if horizontal then
+				widget.holder:SetPoint("BOTTOMLEFT", self.frame, "BOTTOMLEFT", x, yCursor + centerOffset)
+			else
+				widget.holder:SetPoint("TOPLEFT", self.frame, "TOPLEFT", x, -(yCursor + centerOffset))
+			end
+
+			widget.icon:SetSize(tracker.size, tracker.size)
+			widget.icon:Show()
+
+			local timerSize = max(9, floor(tracker.size * 0.3))
+			local stackSize = max(8, floor(tracker.size * 0.24))
+
+			widget.timer:SetFont(self.font, timerSize, "OUTLINE")
+			widget.timer:ClearAllPoints()
+			if position == "ABOVE" then
+				widget.timer:SetPoint("BOTTOM", widget.icon, "TOP", 0, 3)
+			elseif position == "BELOW" then
+				widget.timer:SetPoint("TOP", widget.icon, "BOTTOM", 0, -3)
+			else
+				widget.timer:SetPoint("CENTER", widget.icon, "CENTER", 0, 0)
+			end
+
+			widget.stack:SetFont(self.font, stackSize, "OUTLINE")
+			widget.stack:ClearAllPoints()
+			widget.stack:SetPoint("BOTTOMRIGHT", widget.icon, "BOTTOMRIGHT", -2, 1)
+
+			x = x + tracker.size + spacing
+		end
+		yCursor = yCursor + row.height + spacing
+	end
+
 	local visibleSet = {}
-	for i, def in ipairs(visible) do
-		visibleSet[def.key] = true
-		local widget = def.widget
-		widget.holder:SetSize(size, size)
-		widget.holder:Show()
-		widget.holder:ClearAllPoints()
-
-		if horizontal then
-			widget.holder:SetPoint("BOTTOMLEFT", self.frame, "BOTTOMLEFT", (i - 1) * (size + spacing), startY)
-		else
-			widget.holder:SetPoint("TOPLEFT", self.frame, "TOPLEFT", 0, -(startY + (i - 1) * (size + spacing)))
+	for _, tracker in ipairs(trackers) do
+		if tracker.kind == "aura" then
+			visibleSet[tracker.def.key] = true
 		end
-
-		widget.icon:SetSize(size, size)
-		widget.icon:Show()
-
-		local timerSize = max(9, floor(size * 0.3))
-		local stackSize = max(8, floor(size * 0.24))
-
-		widget.timer:SetFont(self.font, timerSize, "OUTLINE")
-		widget.timer:ClearAllPoints()
-		if position == "ABOVE" then
-			widget.timer:SetPoint("BOTTOM", widget.icon, "TOP", 0, 3)
-		elseif position == "BELOW" then
-			widget.timer:SetPoint("TOP", widget.icon, "BOTTOM", 0, -3)
-		else
-			widget.timer:SetPoint("CENTER", widget.icon, "CENTER", 0, 0)
-		end
-
-		widget.stack:SetFont(self.font, stackSize, "OUTLINE")
-		widget.stack:ClearAllPoints()
-		widget.stack:SetPoint("BOTTOMRIGHT", widget.icon, "BOTTOMRIGHT", -2, 1)
 	end
 
 	for _, def in ipairs(AURAS) do
@@ -719,6 +1214,46 @@ function HUD:ApplyHUD()
 			def.widget.icon:Hide()
 		end
 	end
+
+	for i, slot in ipairs(self.customSlots) do
+		if not customVisible[i] then
+			slot.holder:Hide()
+			slot.icon:Hide()
+		end
+	end
+
+	local diseaseTimerSize = max(8, floor(miniSize * 0.34))
+	for i, def in ipairs(DISEASES) do
+		local widget = def.widget
+		widget.holder:SetSize(miniSize, miniSize)
+		widget.holder:Show()
+		widget.holder:ClearAllPoints()
+		widget.holder:SetPoint("BOTTOMLEFT", self.frame, "BOTTOMLEFT", (i - 1) * (miniSize + miniSpacing), 0)
+
+		widget.icon:SetSize(miniSize, miniSize)
+		widget.icon:Show()
+		widget.timer:SetFont(self.font, diseaseTimerSize, "OUTLINE")
+		widget.timer:ClearAllPoints()
+		widget.timer:SetPoint("BOTTOMRIGHT", widget.icon, "BOTTOMRIGHT", -1, 1)
+	end
+end
+
+function HUD:ApplyAll()
+	self.db = self:GetDB()
+
+	if not self.db.general.enabled then
+		if self.frame then self.frame:Hide() end
+		if self.alertFrame then self.alertFrame:Hide() end
+		if self.flashFrame then
+			self.flashFrame:Hide()
+			self.flashAlpha = 0
+		end
+		self.alertKey = nil
+		return
+	end
+
+	self:ApplyHUD()
+	self:ApplyAlert()
 end
 
 function HUD:OnProcGained(key)
@@ -753,8 +1288,9 @@ function HUD:OnUpdate(elapsed)
 	if not self.initialized then return end
 
 	self.db = self:GetDB()
+	if not self.db.general.enabled then return end
+
 	local now = GetTime()
-	local db = self.db
 
 	if self.flashAlpha > 0 then
 		self.flashAlpha = self.flashAlpha - elapsed * 1.25
@@ -769,7 +1305,11 @@ function HUD:OnUpdate(elapsed)
 	if self.pulseTimer > 0 then
 		self.pulseTimer = max(0, self.pulseTimer - elapsed)
 		local scale = 1 + 0.12 * (self.pulseTimer / 0.3)
-		self.alertFrame.text:SetScale(scale)
+		self.alertFrame:SetScale(scale)
+		self.alertScaled = true
+	elseif self.alertScaled then
+		self.alertFrame:SetScale(1)
+		self.alertScaled = false
 	end
 
 	local refresh = false
@@ -782,6 +1322,18 @@ function HUD:OnUpdate(elapsed)
 	for _, def in ipairs(AURAS) do
 		if def.widget and def.widget.holder:IsVisible() then
 			self:UpdateWidget(def, now, refresh)
+		end
+	end
+
+	for _, def in ipairs(DISEASES) do
+		if def.widget and def.widget.holder:IsVisible() then
+			self:UpdateDiseaseWidget(def, now, refresh)
+		end
+	end
+
+	for i, slot in ipairs(self.customSlots) do
+		if slot.entry and slot.holder:IsVisible() then
+			self:UpdateCustomWidget(slot.entry, slot, self.customStates[i], now, refresh)
 		end
 	end
 
@@ -860,19 +1412,103 @@ function HUD:UpdateWidget(def, now, refresh)
 	end
 end
 
+function HUD:UpdateDiseaseWidget(def, now, refresh)
+	if not refresh then return end
+
+	local debuff = self.debuffs[def.key]
+	local active = DebuffActive(debuff, now)
+	local text = ""
+	local alpha = 0.3
+	local r, g, b = 1, 1, 1
+
+	if active then
+		local remaining = debuff.expiration - now
+		local total = (debuff.duration and debuff.duration > 0) and debuff.duration or def.maxDuration
+		r, g, b = DurationColor(remaining, total, self.db.hud.colors)
+		text = FormatTime(remaining)
+		alpha = 1
+	end
+
+	def.widget.timer:SetText(text)
+	def.widget.timer:SetTextColor(r, g, b)
+	def.widget.texture:SetAlpha(alpha)
+	def.widget.texture:SetDesaturated(false)
+end
+
+function HUD:UpdateCustomWidget(entry, slot, state, now, refresh)
+	local active = state and state.found
+		and (not state.expiration or state.expiration == 0 or state.expiration > now)
+
+	local remaining, total
+	if active and state.expiration and state.expiration > 0 then
+		remaining = state.expiration - now
+		total = (state.duration and state.duration > 0) and state.duration or 15
+	end
+
+	local shakeOffset = 0
+	if self.db.effects.wobble and remaining and remaining > 0 then
+		local threshold = entry.wobbleThreshold or self.db.effects.wobbleThreshold
+		if remaining < threshold then
+			shakeOffset = sin(now * SHAKE_SPEED) * SHAKE_AMPLITUDE
+		end
+	end
+
+	if abs(shakeOffset - slot.shakeOffset) > 0.01 then
+		slot.shakeOffset = shakeOffset
+		slot.icon:ClearAllPoints()
+		slot.icon:SetPoint("CENTER", slot.holder, "CENTER", shakeOffset, 0)
+	end
+
+	if not refresh then return end
+
+	local text = ""
+	local alpha = active and 1 or 0.3
+	local r, g, b = 1, 1, 1
+
+	if remaining then
+		r, g, b = DurationColor(remaining, total, self.db.hud.colors)
+		text = FormatTime(remaining)
+	end
+
+	slot.timer:SetText(text)
+	slot.timer:SetTextColor(r, g, b)
+	slot.texture:SetAlpha(alpha)
+	slot.texture:SetDesaturated(false)
+
+	if state and state.count and state.count > 1 then
+		slot.stack:SetText(state.count)
+		slot.stack:Show()
+	else
+		slot.stack:Hide()
+	end
+end
+
 function HUD:Refresh()
-	self:ApplyHUD()
+	self:ApplyAll()
 	self:ScanAuras()
-	self:ApplyAlert()
+	self:ScanTargetDebuffs()
+	self:ScanCustomAuras()
+	self:EvaluateRotation(true)
 end
 
 function HUD:OnUnitAura(event, unit)
-	if unit ~= "player" then return end
-	self:ScanAuras()
+	if unit == "player" then
+		self:ScanAuras()
+	elseif unit == "target" then
+		self:ScanTargetDebuffs()
+	else
+		return
+	end
+	self:ScanCustomAuras()
 	self:EvaluateRotation()
 end
 
 function HUD:OnUnitPower(event, unit)
+	if unit ~= "player" then return end
+	self:EvaluateRotation()
+end
+
+function HUD:OnUnitHealthChanged(event, unit)
 	if unit ~= "player" then return end
 	self:EvaluateRotation()
 end
@@ -883,6 +1519,236 @@ end
 
 function HUD:OnCombatChanged()
 	self:EvaluateRotation(true)
+end
+
+function HUD:OnTargetChanged()
+	self:ScanTargetDebuffs()
+	self:ScanCustomAuras()
+	self:EvaluateRotation(true)
+end
+
+function HUD:AddCustomSpell(raw, unit, filter)
+	raw = tostring(raw or ""):match("^%s*(.-)%s*$")
+	if raw == "" then
+		E:Print("FrostDKHUD: enter a spell name or spell ID first.")
+		return
+	end
+
+	unit = unit == "target" and "target" or "player"
+	filter = filter == "HARMFUL" and "HARMFUL" or "HELPFUL"
+
+	local spellID = tonumber(raw)
+	local name, icon
+	if spellID then
+		name, _, icon = GetSpellInfo(spellID)
+	else
+		name, _, icon = GetSpellInfo(raw)
+	end
+
+	if not name or not icon then
+		E:Print(format("FrostDKHUD: could not resolve '%s'. Use an exact spell name or spell ID.", raw))
+		return
+	end
+
+	local db = self:GetDB()
+	db.customSpells = db.customSpells or {}
+
+	for _, entry in ipairs(db.customSpells) do
+		if string.lower(entry.name or "") == string.lower(name)
+			and entry.unit == unit and entry.filter == filter then
+			E:Print(format("FrostDKHUD: %s is already tracked for %s.", name, unit))
+			return
+		end
+	end
+
+	db.customSpells[#db.customSpells + 1] = {
+		name = name,
+		icon = icon,
+		spellID = spellID,
+		unit = unit,
+		filter = filter,
+		enabled = true,
+		iconSize = 0,
+		wobbleThreshold = 3.5,
+	}
+
+	self.pendingCustom = self.pendingCustom or { name = "", unit = "player", filter = "HELPFUL" }
+	self.pendingCustom.name = ""
+
+	E:Print(format("FrostDKHUD: tracking %s on %s.", name, unit))
+	self:RebuildCustomOptions()
+	self:ApplyHUD()
+	self:ScanCustomAuras()
+end
+
+function HUD:RemoveCustomSpell(index)
+	local db = self:GetDB()
+	local list = db.customSpells
+	if not list or not list[index] then return end
+
+	local removed = table.remove(list, index)
+	E:Print(format("FrostDKHUD: stopped tracking %s.", removed and removed.name or "spell"))
+
+	self:RebuildCustomOptions()
+	self:ApplyHUD()
+	self:ScanCustomAuras()
+end
+
+function HUD:BuildCustomSpellOptions()
+	local pending = self.pendingCustom or { name = "", unit = "player", filter = "HELPFUL" }
+	self.pendingCustom = pending
+
+	local args = {
+		addHeader = {
+			order = 1,
+			type = "header",
+			name = "Add Custom Spell",
+		},
+		spellInput = {
+			order = 2,
+			type = "input",
+			name = "Spell Name or Spell ID",
+			desc = "Enter an exact localized spell name or its numeric spell ID.",
+			width = "full",
+			get = function() return pending.name or "" end,
+			set = function(_, value) pending.name = value end,
+		},
+		unitSelect = {
+			order = 3,
+			type = "select",
+			name = "Unit To Track",
+			values = { player = "Player", target = "Target" },
+			get = function() return pending.unit or "player" end,
+			set = function(_, value) pending.unit = value end,
+		},
+		filterSelect = {
+			order = 4,
+			type = "select",
+			name = "Aura Filter",
+			values = { HELPFUL = "Buff (HELPFUL)", HARMFUL = "Debuff (HARMFUL)" },
+			get = function() return pending.filter or "HELPFUL" end,
+			set = function(_, value) pending.filter = value end,
+		},
+		addButton = {
+			order = 5,
+			type = "execute",
+			name = "Add Spell",
+			width = "full",
+			func = function()
+				HUD:AddCustomSpell(pending.name, pending.unit, pending.filter)
+			end,
+		},
+		listHeader = {
+			order = 6,
+			type = "header",
+			name = "Tracked Custom Spells",
+		},
+	}
+
+	local list = self:GetDB().customSpells or {}
+	if #list == 0 then
+		args.empty = {
+			order = 7,
+			type = "description",
+			name = "No custom spells added yet. Add any buff or debuff to track it on the HUD.",
+		}
+	end
+
+	for i = 1, #list do
+		local entry = list[i]
+		local index = i
+		local base = 100 + i * 10
+		local unitLabel = entry.unit == "target" and "Target" or "Player"
+		local filterLabel = entry.filter == "HARMFUL" and "Debuff" or "Buff"
+
+		args["spell" .. i] = {
+			order = base,
+			type = "header",
+			name = format("#%d  %s  (%s, %s)", i, entry.name or "Unknown", unitLabel, filterLabel),
+		}
+
+		args["enabled" .. i] = {
+			order = base + 1,
+			type = "toggle",
+			name = "Enabled",
+			get = function() return entry.enabled ~= false end,
+			set = function(_, value)
+				entry.enabled = value
+				HUD:ApplyHUD()
+				HUD:ScanCustomAuras()
+			end,
+		}
+
+		args["inherit" .. i] = {
+			order = base + 2,
+			type = "toggle",
+			name = "Inherit Global Icon Size",
+			get = function() return not entry.iconSize or entry.iconSize <= 0 end,
+			set = function(_, value)
+				if value then
+					entry.iconSize = 0
+				else
+					entry.iconSize = HUD:GetDB().hud.iconSize
+				end
+				HUD:ApplyHUD()
+			end,
+		}
+
+		args["size" .. i] = {
+			order = base + 3,
+			type = "range",
+			name = "Icon Size Override",
+			min = 16,
+			max = 64,
+			step = 1,
+			disabled = function() return not entry.iconSize or entry.iconSize <= 0 end,
+			get = function()
+				if entry.iconSize and entry.iconSize > 0 then return entry.iconSize end
+				return HUD:GetDB().hud.iconSize
+			end,
+			set = function(_, value)
+				entry.iconSize = value
+				HUD:ApplyHUD()
+			end,
+		}
+
+		args["wobble" .. i] = {
+			order = base + 4,
+			type = "range",
+			name = "Wobble Threshold",
+			desc = "Seconds remaining before this icon wobbles.",
+			min = 1.0,
+			max = 5.0,
+			step = 0.5,
+			get = function() return entry.wobbleThreshold or 3.5 end,
+			set = function(_, value) entry.wobbleThreshold = value end,
+		}
+
+		args["delete" .. i] = {
+			order = base + 5,
+			type = "execute",
+			name = "Remove Spell",
+			width = "full",
+			func = function() HUD:RemoveCustomSpell(index) end,
+		}
+	end
+
+	return args
+end
+
+function HUD:RebuildCustomOptions()
+	if not self.options or not self.options.args.customSpells then return end
+
+	self.options.args.customSpells.args = self:BuildCustomSpellOptions()
+
+	if E.RefreshGUI then
+		E:RefreshGUI()
+	elseif E.Libs and E.Libs.AceConfigRegistry then
+		E.Libs.AceConfigRegistry:NotifyChange("ElvUI")
+		if self.optionsRegistered then
+			E.Libs.AceConfigRegistry:NotifyChange("FrostDKHUD")
+		end
+	end
 end
 
 function HUD:BuildOptions()
@@ -901,15 +1767,53 @@ function HUD:BuildOptions()
 		name = "FrostDKHUD",
 		order = 60,
 		args = {
-			alert = {
+			general = {
 				order = 1,
 				type = "group",
-				name = "Spell Alert",
+				name = "General",
 				args = {
 					enabled = {
 						order = 1,
 						type = "toggle",
-						name = "Enable Spell Alert",
+						name = "Enable FrostDKHUD",
+						get = function() return HUD:GetDB().general.enabled end,
+						set = function(_, value)
+							HUD:GetDB().general.enabled = value
+							HUD:ApplyAll()
+						end,
+					},
+					combatOnly = {
+						order = 2,
+						type = "toggle",
+						name = "Show Alert In Combat Only",
+						get = function() return HUD:GetDB().alert.combatOnly end,
+						set = function(_, value)
+							HUD:GetDB().alert.combatOnly = value
+							HUD:EvaluateRotation(true)
+						end,
+					},
+					rangeCheck = {
+						order = 3,
+						type = "toggle",
+						name = "Dim Alert Out Of Melee Range",
+						desc = "Dims the alert to 35% opacity when the target is outside 5-yard Frost Strike range.",
+						get = function() return HUD:GetDB().general.rangeCheck end,
+						set = function(_, value)
+							HUD:GetDB().general.rangeCheck = value
+							HUD:EvaluateRotation(true)
+						end,
+					},
+				},
+			},
+			alert = {
+				order = 2,
+				type = "group",
+				name = "Rotation Alert",
+				args = {
+					enabled = {
+						order = 1,
+						type = "toggle",
+						name = "Enable Rotation Alert",
 						get = function() return HUD:GetDB().alert.enabled end,
 						set = function(_, value)
 							HUD:GetDB().alert.enabled = value
@@ -931,7 +1835,7 @@ function HUD:BuildOptions()
 						order = 3,
 						type = "range",
 						name = "Font Size",
-						min = 14,
+						min = 16,
 						max = 48,
 						step = 1,
 						get = function() return HUD:GetDB().alert.fontSize end,
@@ -951,25 +1855,19 @@ function HUD:BuildOptions()
 							HUD:ApplyAlert()
 						end,
 					},
-					style = {
+					format = {
 						order = 5,
-						type = "select",
-						name = "Text Style",
-						values = { ARROWS = ">> SPELL <<", BRACKETS = "[ SPELL ]", PLAIN = "SPELL" },
-						get = function() return HUD:GetDB().alert.style end,
+						type = "input",
+						name = "Text Format",
+						desc = "Use %s where the recommended action should appear.",
+						width = "full",
+						get = function() return HUD:GetDB().alert.format end,
 						set = function(_, value)
-							HUD:GetDB().alert.style = value
+							if type(value) ~= "string" or value == "" then
+								value = "[ %s ]"
+							end
+							HUD:GetDB().alert.format = value
 							HUD:ApplyAlert()
-						end,
-					},
-					combatOnly = {
-						order = 6,
-						type = "toggle",
-						name = "Show In Combat Only",
-						get = function() return HUD:GetDB().alert.combatOnly end,
-						set = function(_, value)
-							HUD:GetDB().alert.combatOnly = value
-							HUD:EvaluateRotation(true)
 						end,
 					},
 					colorsHeader = {
@@ -977,100 +1875,10 @@ function HUD:BuildOptions()
 						type = "header",
 						name = "Spell Colors",
 					},
-					colorFrostStrike = {
-						order = 21,
-						type = "color",
-						name = "Frost Strike",
-						hasAlpha = false,
-						get = function()
-							local c = HUD:GetDB().alert.colors.frostStrike
-							return c.r, c.g, c.b
-						end,
-						set = function(_, r, g, b)
-							local c = HUD:GetDB().alert.colors.frostStrike
-							c.r, c.g, c.b = r, g, b
-							if HUD.alertKey == "frostStrike" then HUD:ApplyAlert() end
-						end,
-					},
-					colorHowlingBlast = {
-						order = 22,
-						type = "color",
-						name = "Howling Blast",
-						hasAlpha = false,
-						get = function()
-							local c = HUD:GetDB().alert.colors.howlingBlast
-							return c.r, c.g, c.b
-						end,
-						set = function(_, r, g, b)
-							local c = HUD:GetDB().alert.colors.howlingBlast
-							c.r, c.g, c.b = r, g, b
-							if HUD.alertKey == "howlingBlast" then HUD:ApplyAlert() end
-						end,
-					},
-					colorObliterate = {
-						order = 23,
-						type = "color",
-						name = "Obliterate",
-						hasAlpha = false,
-						get = function()
-							local c = HUD:GetDB().alert.colors.obliterate
-							return c.r, c.g, c.b
-						end,
-						set = function(_, r, g, b)
-							local c = HUD:GetDB().alert.colors.obliterate
-							c.r, c.g, c.b = r, g, b
-							if HUD.alertKey == "obliterate" then HUD:ApplyAlert() end
-						end,
-					},
-					colorBloodStrike = {
-						order = 24,
-						type = "color",
-						name = "Blood Strike",
-						hasAlpha = false,
-						get = function()
-							local c = HUD:GetDB().alert.colors.bloodStrike
-							return c.r, c.g, c.b
-						end,
-						set = function(_, r, g, b)
-							local c = HUD:GetDB().alert.colors.bloodStrike
-							c.r, c.g, c.b = r, g, b
-							if HUD.alertKey == "bloodStrike" then HUD:ApplyAlert() end
-						end,
-					},
-					colorHorn = {
-						order = 25,
-						type = "color",
-						name = "Horn of Winter",
-						hasAlpha = false,
-						get = function()
-							local c = HUD:GetDB().alert.colors.hornOfWinter
-							return c.r, c.g, c.b
-						end,
-						set = function(_, r, g, b)
-							local c = HUD:GetDB().alert.colors.hornOfWinter
-							c.r, c.g, c.b = r, g, b
-							if HUD.alertKey == "hornOfWinter" then HUD:ApplyAlert() end
-						end,
-					},
-					colorUnbreakable = {
-						order = 26,
-						type = "color",
-						name = "Unbreakable Armor",
-						hasAlpha = false,
-						get = function()
-							local c = HUD:GetDB().alert.colors.unbreakableArmor
-							return c.r, c.g, c.b
-						end,
-						set = function(_, r, g, b)
-							local c = HUD:GetDB().alert.colors.unbreakableArmor
-							c.r, c.g, c.b = r, g, b
-							if HUD.alertKey == "unbreakableArmor" then HUD:ApplyAlert() end
-						end,
-					},
 				},
 			},
 			hud = {
-				order = 2,
+				order = 3,
 				type = "group",
 				name = "HUD Icons",
 				args = {
@@ -1088,7 +1896,7 @@ function HUD:BuildOptions()
 						order = 2,
 						type = "range",
 						name = "Icon Size",
-						min = 20,
+						min = 24,
 						max = 64,
 						step = 1,
 						get = function() return HUD:GetDB().hud.iconSize end,
@@ -1110,11 +1918,26 @@ function HUD:BuildOptions()
 							resetHUD()
 						end,
 					},
-					orientation = {
+					iconsPerRow = {
 						order = 4,
+						type = "range",
+						name = "Icons Per Row",
+						desc = "Number of icons per row before wrapping to a new row.",
+						min = 1,
+						max = 10,
+						step = 1,
+						get = function() return HUD:GetDB().hud.iconsPerRow end,
+						set = function(_, value)
+							HUD:GetDB().hud.iconsPerRow = value
+							resetHUD()
+						end,
+					},
+					orientation = {
+						order = 5,
 						type = "select",
-						name = "Orientation",
-						values = { HORIZONTAL = "Horizontal", VERTICAL = "Vertical" },
+						name = "Row Direction",
+						desc = "Grow Up starts rows at the bottom; Grow Down starts rows at the top.",
+						values = { HORIZONTAL = "Grow Up", VERTICAL = "Grow Down" },
 						get = function() return HUD:GetDB().hud.orientation end,
 						set = function(_, value)
 							HUD:GetDB().hud.orientation = value
@@ -1122,7 +1945,7 @@ function HUD:BuildOptions()
 						end,
 					},
 					timerPosition = {
-						order = 5,
+						order = 6,
 						type = "select",
 						name = "Timer Position",
 						values = { ABOVE = "Above Icon", CENTER = "Center", BELOW = "Below Icon" },
@@ -1182,6 +2005,29 @@ function HUD:BuildOptions()
 						type = "header",
 						name = "Icon Order",
 					},
+					wobble = {
+						order = 27,
+						type = "toggle",
+						name = "Wobble Animation",
+						desc = "Shake proc icons shortly before they expire.",
+						get = function() return HUD:GetDB().effects.wobble end,
+						set = function(_, value)
+							HUD:GetDB().effects.wobble = value
+						end,
+					},
+					wobbleThreshold = {
+						order = 28,
+						type = "range",
+						name = "Wobble Threshold",
+						desc = "Seconds remaining before the wobble starts.",
+						min = 1.0,
+						max = 5.0,
+						step = 0.5,
+						get = function() return HUD:GetDB().effects.wobbleThreshold end,
+						set = function(_, value)
+							HUD:GetDB().effects.wobbleThreshold = value
+						end,
+					},
 					colorsHeader = {
 						order = 30,
 						type = "header",
@@ -1232,9 +2078,9 @@ function HUD:BuildOptions()
 				},
 			},
 			effects = {
-				order = 3,
+				order = 4,
 				type = "group",
-				name = "Alarms & Effects",
+				name = "Alerts & Sounds",
 				args = {
 					soundEnabled = {
 						order = 1,
@@ -1260,37 +2106,34 @@ function HUD:BuildOptions()
 					flash = {
 						order = 3,
 						type = "toggle",
-						name = "Screen Flash / Pulse",
+						name = "Screen Pulse On Procs",
 						desc = "Briefly flash the screen and pulse the alert text on Killing Machine and Freezing Fog procs.",
 						get = function() return HUD:GetDB().effects.flash end,
 						set = function(_, value)
 							HUD:GetDB().effects.flash = value
 						end,
 					},
-					wobble = {
+					lowHP = {
 						order = 4,
-						type = "toggle",
-						name = "Wobble Animation",
-						desc = "Shake proc icons shortly before they expire.",
-						get = function() return HUD:GetDB().effects.wobble end,
-						set = function(_, value)
-							HUD:GetDB().effects.wobble = value
-						end,
-					},
-					wobbleThreshold = {
-						order = 5,
 						type = "range",
-						name = "Wobble Threshold",
-						desc = "Seconds remaining before the wobble starts.",
-						min = 1.0,
-						max = 5.0,
-						step = 0.5,
-						get = function() return HUD:GetDB().effects.wobbleThreshold end,
+						name = "Low HP Alert Threshold",
+						desc = "Health percentage below which Icebound Fortitude / Death Pact is recommended.",
+						min = 10,
+						max = 65,
+						step = 5,
+						get = function() return HUD:GetDB().general.lowHPThreshold end,
 						set = function(_, value)
-							HUD:GetDB().effects.wobbleThreshold = value
+							HUD:GetDB().general.lowHPThreshold = value
+							HUD:EvaluateRotation(true)
 						end,
 					},
 				},
+			},
+			customSpells = {
+				order = 5,
+				type = "group",
+				name = "Custom Spells",
+				args = {},
 			},
 		},
 	}
@@ -1330,6 +2173,35 @@ function HUD:BuildOptions()
 		}
 	end
 
+	local colorDefs = {
+		{ key = "icebound", name = "Icebound Fortitude" },
+		{ key = "deathPact", name = "Death Pact" },
+		{ key = "pestilence", name = "Pestilence" },
+		{ key = "frostStrike", name = "Frost Strike" },
+		{ key = "howlingBlast", name = "Howling Blast" },
+		{ key = "obliterate", name = "Obliterate" },
+		{ key = "bloodStrike", name = "Blood Strike" },
+		{ key = "hornOfWinter", name = "Horn of Winter" },
+	}
+
+	for i, def in ipairs(colorDefs) do
+		options.args.alert.args["color" .. def.key] = {
+			order = 20 + i,
+			type = "color",
+			name = def.name,
+			hasAlpha = false,
+			get = function()
+				local c = HUD:GetDB().alert.colors[def.key]
+				return c.r, c.g, c.b
+			end,
+			set = function(_, r, g, b)
+				local c = HUD:GetDB().alert.colors[def.key]
+				c.r, c.g, c.b = r, g, b
+				HUD:EvaluateRotation(true)
+			end,
+		}
+	end
+
 	self.options = options
 	E.Options.args.FrostDKHUD = options
 
@@ -1337,6 +2209,8 @@ function HUD:BuildOptions()
 		E.Libs.AceConfig:RegisterOptionsTable("FrostDKHUD", options)
 		self.optionsRegistered = true
 	end
+
+	self:RebuildCustomOptions()
 end
 
 local function OpenOptions()
