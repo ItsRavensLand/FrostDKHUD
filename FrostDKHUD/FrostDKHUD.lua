@@ -100,8 +100,8 @@ local ALERTS = {
 	deathPact = { label = "DEATH PACT", color = "deathPact" },
 	pestilence = { label = "REFRESH WITH PESTILENCE", color = "pestilence" },
 	frostStrikeDump = { label = "DUMP: FROST STRIKE", color = "frostStrike" },
-	killingMachine = { label = "CRIT: FROST STRIKE", color = "frostStrike" },
-	howlingBlast = { label = "FREE: HOWLING BLAST", color = "howlingBlast" },
+	killingMachine = { label = "KILLING MACHINE", color = "frostStrike" },
+	howlingBlast = { label = "FREEZING FOG", color = "howlingBlast" },
 	obliterate = { label = "OBLITERATE", color = "obliterate" },
 	bloodStrike = { label = "BLOOD STRIKE", color = "bloodStrike" },
 	hornOfWinter = { label = "HORN OF WINTER", color = "hornOfWinter" },
@@ -1000,35 +1000,14 @@ function HUD:GetRecommendation()
 		end
 	end
 
-	-- 2. Disease refresh window.
-	if UnitExists("target") and self:AreDiseasesExpiring() then
-		return "pestilence"
-	end
-
-	-- 3. Runic power overcap prevention.
-	if runicPower >= OBLITERATE_RP_LIMIT then
-		return "frostStrikeDump"
-	end
-
-	-- 4-6. Proc and rune priorities.
+	-- 2. Proc priorities (Killing Machine & Freezing Fog only)
 	if AuraActive(auras.killingMachine) then
 		return "killingMachine"
 	elseif AuraActive(auras.freezingFog) then
 		return "howlingBlast"
 	end
 
-	local blood, frost, unholy, death = self:GetRunes()
-	local canObliterate = (frost > 0 and unholy > 0)
-		or (death >= 2)
-		or (death >= 1 and (frost > 0 or unholy > 0))
-
-	if canObliterate then
-		return "obliterate"
-	elseif blood > 0 then
-		return "bloodStrike"
-	elseif not AuraActive(auras.hornOfWinter) then
-		return "hornOfWinter"
-	end
+	return nil
 end
 
 function HUD:EvaluateRotation(force)
