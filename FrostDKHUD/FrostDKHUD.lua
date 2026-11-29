@@ -20,6 +20,7 @@ local UnitHealth = UnitHealth
 local UnitHealthMax = UnitHealthMax
 local UnitExists = UnitExists
 local UnitIsDeadOrGhost = UnitIsDeadOrGhost
+local UnitCanAttack = UnitCanAttack
 local UnitAffectingCombat = UnitAffectingCombat
 local IsSpellInRange = IsSpellInRange
 local GetRuneCooldown = GetRuneCooldown
@@ -315,6 +316,9 @@ function HUD:Initialize()
 
 	self.db = self:GetDB()
 	self.db.hud.order = NormalizeOrder(self.db.hud.order)
+	if self.db.alert and self.db.alert.combatOnly == false then
+		self.db.alert.combatOnly = true
+	end
 
 	if E.myclass ~= "DEATHKNIGHT" then
 		return
@@ -1019,10 +1023,27 @@ function HUD:EvaluateRotation(force)
 	end
 
 	local db = self.db.alert
-	local key = db.enabled and self:GetRecommendation() or nil
-	local visible = key and (not db.combatOnly or UnitAffectingCombat("player"))
+	if not db or not db.enabled then
+		self.alertKey = nil
+		if self.alertFrame:IsShown() then
+			self.alertFrame:Hide()
+		end
+		return
+	end
 
-	if not visible then
+	local inCombat = UnitAffectingCombat("player")
+	local hasTarget = UnitExists("target") and UnitCanAttack("player", "target") and not UnitIsDeadOrGhost("target")
+
+	local allowAlert = false
+	if db.combatOnly then
+		allowAlert = inCombat
+	else
+		allowAlert = inCombat or hasTarget
+	end
+
+	local key = allowAlert and self:GetRecommendation() or nil
+
+	if not key then
 		self.alertKey = nil
 		if self.alertFrame:IsShown() then
 			self.alertFrame:Hide()
