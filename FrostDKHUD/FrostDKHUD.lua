@@ -149,6 +149,7 @@ P.FrostDKHUD = {
 	},
 	hud = {
 		enabled = true,
+		backdrop = true,
 		iconSize = 40,
 		spacing = 4,
 		iconsPerRow = 4,
@@ -382,6 +383,24 @@ function HUD:CreateHUD()
 	frame:SetPoint("CENTER", E.UIParent, "CENTER", 0, -200)
 	frame:SetFrameStrata("MEDIUM")
 	frame:EnableMouse(false)
+
+	if frame.CreateBackdrop then
+		frame:CreateBackdrop("Transparent")
+	else
+		frame:SetBackdrop({
+			bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+			edgeFile = "Interface\\Buttons\\WHITE8X8",
+			edgeSize = 1,
+		})
+		frame:SetBackdropColor(0, 0, 0, 0.7)
+		frame:SetBackdropBorderColor(0, 0, 0, 1)
+	end
+	if type(frame.backdrop) == "table" then
+		frame.backdrop:ClearAllPoints()
+		frame.backdrop:SetPoint("TOPLEFT", frame, "TOPLEFT", -4, 4)
+		frame.backdrop:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 4, -4)
+	end
+
 	self.frame = frame
 
 	E:CreateMover(frame, "FrostDKHUDMover", "Frost DK HUD", nil, nil, nil, "ALL,GENERAL")
@@ -1102,6 +1121,16 @@ function HUD:ApplyHUD()
 	if not self.db.general.enabled or not db.enabled then
 		self.frame:Hide()
 		return
+	end
+
+	if db.backdrop ~= false then
+		if type(self.frame.backdrop) == "table" then
+			self.frame.backdrop:Show()
+		end
+	else
+		if type(self.frame.backdrop) == "table" then
+			self.frame.backdrop:Hide()
+		end
 	end
 
 	db.order = NormalizeOrder(db.order)
@@ -1911,6 +1940,17 @@ function HUD:BuildOptions()
 						set = function(_, value)
 							HUD:GetDB().hud.enabled = value
 							resetHUD()
+						end,
+					},
+					backdrop = {
+						order = 2,
+						type = "toggle",
+						name = "Show Panel Backdrop",
+						desc = "Display an ElvUI dark background frame behind the entire HUD.",
+						get = function() return HUD:GetDB().hud.backdrop ~= false end,
+						set = function(_, value)
+							HUD:GetDB().hud.backdrop = value
+							HUD:ApplyHUD()
 						end,
 					},
 					iconSize = {
