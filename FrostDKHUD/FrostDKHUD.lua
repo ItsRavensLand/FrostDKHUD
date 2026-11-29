@@ -150,6 +150,8 @@ P.FrostDKHUD = {
 	hud = {
 		enabled = true,
 		backdrop = true,
+		diseasePositionV = "BOTTOM",
+		diseasePositionH = "LEFT",
 		iconSize = 40,
 		spacing = 4,
 		iconsPerRow = 4,
@@ -1204,11 +1206,29 @@ function HUD:ApplyHUD()
 	self.frame:SetSize(width, height)
 	self.frame:Show()
 
+	local diseaseV = db.diseasePositionV or "BOTTOM"
+	local diseaseH = db.diseasePositionH or "LEFT"
+
+	local diseaseStartX = 0
+	if diseaseH == "RIGHT" then
+		diseaseStartX = max(0, width - diseaseWidth)
+	elseif diseaseH == "CENTER" then
+		diseaseStartX = max(0, (width - diseaseWidth) / 2)
+	end
+
 	local yCursor
 	if horizontal then
-		yCursor = diseaseReserve + (position == "BELOW" and timerReserve or 0)
+		if diseaseV == "TOP" then
+			yCursor = (position == "BELOW" and timerReserve or 0)
+		else
+			yCursor = diseaseReserve + (position == "BELOW" and timerReserve or 0)
+		end
 	else
-		yCursor = position == "ABOVE" and timerReserve or 0
+		if diseaseV == "TOP" then
+			yCursor = diseaseReserve + (position == "ABOVE" and timerReserve or 0)
+		else
+			yCursor = position == "ABOVE" and timerReserve or 0
+		end
 	end
 
 	for _, row in ipairs(rows) do
@@ -1278,7 +1298,12 @@ function HUD:ApplyHUD()
 		widget.holder:SetSize(miniSize, miniSize)
 		widget.holder:Show()
 		widget.holder:ClearAllPoints()
-		widget.holder:SetPoint("BOTTOMLEFT", self.frame, "BOTTOMLEFT", (i - 1) * (miniSize + miniSpacing), 0)
+		local xPos = diseaseStartX + (i - 1) * (miniSize + miniSpacing)
+		if diseaseV == "TOP" then
+			widget.holder:SetPoint("TOPLEFT", self.frame, "TOPLEFT", xPos, 0)
+		else
+			widget.holder:SetPoint("BOTTOMLEFT", self.frame, "BOTTOMLEFT", xPos, 0)
+		end
 
 		widget.icon:SetSize(miniSize, miniSize)
 		widget.icon:Show()
@@ -2014,6 +2039,42 @@ function HUD:BuildOptions()
 						set = function(_, value)
 							HUD:GetDB().hud.timerPosition = value
 							resetHUD()
+						end,
+					},
+					diseaseHeader = {
+						order = 7,
+						type = "header",
+						name = "Disease Trackers",
+					},
+					diseasePositionV = {
+						order = 8,
+						type = "select",
+						name = "Disease Vertical Position",
+						desc = "Place disease icons above or below the HUD icons.",
+						values = {
+							BOTTOM = "Bottom",
+							TOP = "Top",
+						},
+						get = function() return HUD:GetDB().hud.diseasePositionV or "BOTTOM" end,
+						set = function(_, value)
+							HUD:GetDB().hud.diseasePositionV = value
+							HUD:ApplyHUD()
+						end,
+					},
+					diseasePositionH = {
+						order = 9,
+						type = "select",
+						name = "Disease Alignment",
+						desc = "Horizontal alignment of disease icons (Left, Center, or Right).",
+						values = {
+							LEFT = "Left",
+							CENTER = "Center",
+							RIGHT = "Right",
+						},
+						get = function() return HUD:GetDB().hud.diseasePositionH or "LEFT" end,
+						set = function(_, value)
+							HUD:GetDB().hud.diseasePositionH = value
+							HUD:ApplyHUD()
 						end,
 					},
 					iconsHeader = {
