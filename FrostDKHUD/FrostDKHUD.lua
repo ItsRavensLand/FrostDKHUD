@@ -152,6 +152,7 @@ P.FrostDKHUD = {
 		backdrop = true,
 		diseasePositionV = "BOTTOM",
 		diseasePositionH = "LEFT",
+		diseaseSize = 0,
 		iconSize = 40,
 		spacing = 4,
 		iconsPerRow = 4,
@@ -1149,10 +1150,10 @@ function HUD:ApplyHUD()
 
 	local timerReserve = #trackers > 0 and position ~= "CENTER" and (max(10, floor(maxSize * 0.3)) + 6) or 0
 
-	local miniSize = max(16, floor(size * 0.55))
-	local miniSpacing = 2
-	local diseaseWidth = #DISEASES * miniSize + (#DISEASES - 1) * miniSpacing
-	local diseaseReserve = #trackers > 0 and (miniSize + 4) or miniSize
+	local diseaseSize = (db.diseaseSize and db.diseaseSize > 0) and db.diseaseSize or size
+	local diseaseSpacing = spacing
+	local diseaseWidth = #DISEASES * diseaseSize + (#DISEASES - 1) * diseaseSpacing
+	local diseaseReserve = #trackers > 0 and (diseaseSize + 4) or diseaseSize
 
 	-- Build rows using the actual per-entry icon sizes, so custom size overrides
 	-- still align. With a uniform size this reduces to the documented formulas.
@@ -1271,24 +1272,25 @@ function HUD:ApplyHUD()
 		end
 	end
 
-	local diseaseTimerSize = max(8, floor(miniSize * 0.34))
+	local diseaseTimerSize = max(10, floor(diseaseSize * 0.34))
 	for i, def in ipairs(DISEASES) do
 		local widget = def.widget
-		widget.holder:SetSize(miniSize, miniSize)
+		widget.holder:SetSize(diseaseSize, diseaseSize)
 		widget.holder:Show()
 		widget.holder:ClearAllPoints()
-		local xPos = diseaseStartX + (i - 1) * (miniSize + miniSpacing)
+		local xPos = diseaseStartX + (i - 1) * (diseaseSize + diseaseSpacing)
 		if diseaseV == "TOP" then
 			widget.holder:SetPoint("TOPLEFT", self.frame, "TOPLEFT", xPos, 0)
 		else
 			widget.holder:SetPoint("BOTTOMLEFT", self.frame, "BOTTOMLEFT", xPos, 0)
 		end
 
-		widget.icon:SetSize(miniSize, miniSize)
+		widget.icon:SetSize(diseaseSize, diseaseSize)
 		widget.icon:Show()
 		widget.timer:SetFont(self.font, diseaseTimerSize, "OUTLINE")
 		widget.timer:ClearAllPoints()
-		widget.timer:SetPoint("BOTTOMRIGHT", widget.icon, "BOTTOMRIGHT", -1, 1)
+		widget.timer:SetPoint("CENTER", widget.icon, "CENTER", 0, 0)
+		widget.timer:SetJustifyH("CENTER")
 	end
 end
 
@@ -2024,6 +2026,18 @@ function HUD:BuildOptions()
 						order = 7,
 						type = "header",
 						name = "Disease Trackers",
+					},
+					diseaseSize = {
+						order = 7.5,
+						type = "range",
+						name = "Disease Icon Size",
+						desc = "Size of disease tracker icons (0 = match HUD icon size).",
+						min = 0, max = 80, step = 1,
+						get = function() return HUD:GetDB().hud.diseaseSize or 0 end,
+						set = function(_, value)
+							HUD:GetDB().hud.diseaseSize = value > 0 and value or nil
+							HUD:ApplyHUD()
+						end,
 					},
 					diseasePositionV = {
 						order = 8,
