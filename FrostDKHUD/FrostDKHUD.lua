@@ -743,11 +743,11 @@ function HUD:ScanTargetDebuffs()
 	if not UnitExists("target") then return end
 
 	for i = 1, 40 do
-		local name, _, _, _, _, duration, expirationTime = UnitDebuff("target", i)
+		local name, _, _, _, _, duration, expirationTime, unitCaster = UnitDebuff("target", i)
 		if not name then break end
 
 		local def = self.debuffLookup[name]
-		if def then
+		if def and unitCaster == "player" then
 			local debuff = self.debuffs[def.key]
 			debuff.expiration = expirationTime
 			debuff.duration = duration
@@ -862,9 +862,9 @@ function HUD:FindDebuffIndex(def)
 	if not UnitExists("target") then return nil end
 
 	for i = 1, 40 do
-		local name = UnitDebuff("target", i)
+		local name, _, _, _, _, _, _, unitCaster = UnitDebuff("target", i)
 		if not name then return nil end
-		if name == def.spellName or self.debuffLookup[name] == def then
+		if (name == def.spellName or self.debuffLookup[name] == def) and unitCaster == "player" then
 			return i
 		end
 	end
