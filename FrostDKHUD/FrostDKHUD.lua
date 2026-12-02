@@ -371,6 +371,7 @@ function HUD:Initialize()
 	self:RegisterEvent("RUNE_TYPE_UPDATE", "OnRuneUpdate")
 	self:RegisterEvent("PLAYER_REGEN_ENABLED", "OnCombatChanged")
 	self:RegisterEvent("PLAYER_REGEN_DISABLED", "OnCombatChanged")
+	self:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED", "OnCombatLogEvent")
 	self:ScheduleRepeatingTimer("ScanAuras", 1)
 
 	self:ApplyAll()
@@ -414,6 +415,7 @@ function HUD:CreateHUD()
 	for _, def in ipairs(DISEASES) do
 		self:CreateDiseaseWidget(def)
 	end
+	self:CreatePestilenceBar()
 end
 
 function HUD:CreateWidget(def)
@@ -536,6 +538,188 @@ function HUD:CreateDiseaseWidget(def)
 	def.spellName = spellName or def.name
 	def.iconPath = iconPath or "Interface\\Icons\\INV_Misc_QuestionMark"
 	texture:SetTexture(def.iconPath)
+end
+
+local PESTILENCE_SPELL_ID = 50842
+local FROST_FEVER_SPELL_ID = 55095
+local BLOOD_PLAGUE_SPELL_ID = 55078
+local SPREAD_BAR_HEIGHT = 6
+local SPREAD_BAR_GAP = 3
+local SPREAD_WINDOW = 0.30
+local SPREAD_DURATION = 21
+
+function HUD:CreatePestilenceBar()
+	if self.pestilenceBar then return end
+
+	local bar = CreateFrame("Frame", nil, self.frame)
+	bar:SetSize(44, SPREAD_BAR_HEIGHT)
+	bar:SetPoint("BOTTOMLEFT", self.frame, "BOTTOMLEFT", 0, 0)
+	bar:SetFrameLevel(self.frame:GetFrameLevel() + 2)
+	bar:EnableMouse(true)
+
+	bar:SetBackdrop({
+		bgFile = "Interface\\Buttons\\WHITE8X8",
+		edgeFile = "Interface\\Buttons\\WHITE8X8",
+		edgeSize = 1,
+	})
+	bar:SetBackdropColor(0, 0, 0, 0.85)
+	bar:SetBackdropBorderColor(0, 0, 0, 1)
+
+	local fill = bar:CreateTexture(nil, "ARTWORK")
+	fill:SetPoint("TOPLEFT", bar, "TOPLEFT", 1, -1)
+	fill:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", -1, 1)
+	fill:SetTexture("Interface\\Buttons\\WHITE8X8")
+	fill:SetVertexColor(0.42, 0.42, 0.46, 0.9)
+	bar.fill = fill
+
+	bar:SetScript("OnEnter", function(owner)
+		HUD:ShowPestilenceTooltip(owner)
+	end)
+	bar:SetScript("OnLeave", function()
+		GameTooltip:Hide()
+	end)
+
+	self.pestilenceBar = bar
+	self.pestilenceState = {
+		status = "none", -- "none" (gray), "green" (both spread), "red" (partial/not spread)
+		castTime = 0,
+		pending = false,
+		primaryGUID = nil,
+		ffTargets = {},
+		bpTargets = {},
+		ffCount = 0,
+		bpCount = 0,
+	}
+end
+
+function HUD:SetPestilenceBarState(status)
+	if not self.pestilenceBar then return end
+	local st = self.pestilenceState
+	st.status = status
+	if status == "green" then
+		self.pestilenceBar.fill:SetVertexColor(0.15, 0.88, 0.30, 1)
+	elseif status == "red" then
+		self.pestilenceBar.fill:SetVertexColor(0.92, 0.18, 0.18, 1)
+	else
+		self.pestilenceBar.fill:SetVertexColor(0.42, 0.42, 0.46, 0.9)
+	end
+end
+
+function HUD:ResetPestilenceState()
+	local st = self.pestilenceState
+	if not st then return end
+	st.castTime = 0
+	st.pending = false
+	st.primaryGUID = nil
+	wipe(st.ffTargets)
+	wipe(st.bpTargets)
+	st.ffCount = 0
+	st.bpCount = 0
+	self:SetPestilenceBarState("none")
+end
+
+function HUD:ShowPestilenceTooltip(owner)
+	local st = self.pestilenceState
+	if not st then return end
+
+	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+	GameTooltip:SetText("Pestilence Disease Spread", 1, 1, 1)
+
+	if st.status == "green" then
+		GameTooltip:AddLine("Spread to other targets!", 0.15, 0.95, 0.35)
+		GameTooltip:AddDoubleLine("Frost Fever", tostring(st.ffCount) .. " target(s)", 0.6, 0.85, 1, 0.15, 0.95, 0.35)
+		GameTooltip:AddDoubleLine("Blood Plague", tostring(st.bpCount) .. " target(s)", 1, 0.55, 0.55, 0.15, 0.95, 0.35)
+	elseif st.status == "red" then
+		GameTooltip:AddLine("Did NOT spread both diseases!", 1, 0.25, 0.25)
+		GameTooltip:AddDoubleLine("Frost Fever", st.ffCount > 0 and (st.ffCount .. " target(s)") or "Not spread", 0.6, 0.85, 1, st.ffCount > 0 and 0.15 or 1, st.ffCount > 0 and 0.95 or 0.25, st.ffCount > 0 and 0.35 or 0.25)
+		GameTooltip:AddDoubleLine("Blood Plague", st.bpCount > 0 and (st.bpCount .. " target(s)") or "Not spread", 1, 0.55, 0.55, st.bpCount > 0 and 0.15 or 1, st.bpCount > 0 and 0.95 or 0.25, st.bpCount > 0 and 0.35 or 0.25)
+	else
+		GameTooltip:AddLine("Waiting for Pestilence cast.", 0.7, 0.7, 0.7)
+	end
+
+	GameTooltip:Show()
+end
+
+function HUD:OnCombatLogEvent(_, timestamp, subEvent, sourceGUID, sourceName, sourceFlags, destGUID, destName, destFlags, spellId)
+	local st = self.pestilenceState
+	if not st then return end
+
+	if subEvent == "UNIT_DIED" and destGUID then
+		if st.ffTargets[destGUID] then
+			st.ffTargets[destGUID] = nil
+			st.ffCount = max(0, st.ffCount - 1)
+		end
+		if st.bpTargets[destGUID] then
+			st.bpTargets[destGUID] = nil
+			st.bpCount = max(0, st.bpCount - 1)
+		end
+		if st.status ~= "none" and not st.pending and st.ffCount == 0 and st.bpCount == 0 then
+			self:ResetPestilenceState()
+		end
+		return
+	end
+
+	if sourceGUID ~= UnitGUID("player") then return end
+
+	if subEvent == "SPELL_CAST_SUCCESS" and spellId == PESTILENCE_SPELL_ID then
+		st.castTime = GetTime()
+		st.pending = true
+		st.primaryGUID = destGUID
+		wipe(st.ffTargets)
+		wipe(st.bpTargets)
+		st.ffCount = 0
+		st.bpCount = 0
+		return
+	end
+
+	if (subEvent == "SPELL_AURA_APPLIED" or subEvent == "SPELL_AURA_REFRESH") and st.castTime > 0 then
+		local now = GetTime()
+		if (now - st.castTime) <= SPREAD_WINDOW and destGUID and destGUID ~= st.primaryGUID then
+			if spellId == FROST_FEVER_SPELL_ID then
+				if not st.ffTargets[destGUID] then
+					st.ffTargets[destGUID] = true
+					st.ffCount = st.ffCount + 1
+				end
+			elseif spellId == BLOOD_PLAGUE_SPELL_ID then
+				if not st.bpTargets[destGUID] then
+					st.bpTargets[destGUID] = true
+					st.bpCount = st.bpCount + 1
+				end
+			end
+
+			if st.ffCount > 0 and st.bpCount > 0 then
+				st.pending = false
+				self:SetPestilenceBarState("green")
+			end
+		end
+	elseif subEvent == "SPELL_AURA_REMOVED" and destGUID then
+		if spellId == FROST_FEVER_SPELL_ID and st.ffTargets[destGUID] then
+			st.ffTargets[destGUID] = nil
+			st.ffCount = max(0, st.ffCount - 1)
+		elseif spellId == BLOOD_PLAGUE_SPELL_ID and st.bpTargets[destGUID] then
+			st.bpTargets[destGUID] = nil
+			st.bpCount = max(0, st.bpCount - 1)
+		end
+		if st.status ~= "none" and not st.pending and st.ffCount == 0 and st.bpCount == 0 then
+			self:ResetPestilenceState()
+		end
+	end
+end
+
+function HUD:UpdatePestilenceBar(now)
+	local st = self.pestilenceState
+	if not st or st.castTime <= 0 then return end
+
+	if st.pending and (now - st.castTime) >= SPREAD_WINDOW then
+		st.pending = false
+		if st.ffCount > 0 and st.bpCount > 0 then
+			self:SetPestilenceBarState("green")
+		else
+			self:SetPestilenceBarState("red")
+		end
+	elseif not st.pending and (now - st.castTime) >= SPREAD_DURATION then
+		self:ResetPestilenceState()
+	end
 end
 
 function HUD:CreateCustomWidget()
@@ -1153,7 +1337,8 @@ function HUD:ApplyHUD()
 	local diseaseSize = (db.diseaseSize and db.diseaseSize > 0) and db.diseaseSize or size
 	local diseaseSpacing = spacing
 	local diseaseWidth = #DISEASES * diseaseSize + (#DISEASES - 1) * diseaseSpacing
-	local diseaseReserve = #trackers > 0 and (diseaseSize + 4) or diseaseSize
+	local spreadBarReserve = SPREAD_BAR_HEIGHT + SPREAD_BAR_GAP
+	local diseaseReserve = (#trackers > 0 and (diseaseSize + 4) or diseaseSize) + spreadBarReserve
 
 	-- Build rows using the actual per-entry icon sizes, so custom size overrides
 	-- still align. With a uniform size this reduces to the documented formulas.
@@ -1280,7 +1465,7 @@ function HUD:ApplyHUD()
 		widget.holder:ClearAllPoints()
 		local xPos = diseaseStartX + (i - 1) * (diseaseSize + diseaseSpacing)
 		if diseaseV == "TOP" then
-			widget.holder:SetPoint("TOPLEFT", self.frame, "TOPLEFT", xPos, 0)
+			widget.holder:SetPoint("TOPLEFT", self.frame, "TOPLEFT", xPos, -spreadBarReserve)
 		else
 			widget.holder:SetPoint("BOTTOMLEFT", self.frame, "BOTTOMLEFT", xPos, 0)
 		end
@@ -1291,6 +1476,17 @@ function HUD:ApplyHUD()
 		widget.timer:ClearAllPoints()
 		widget.timer:SetPoint("CENTER", widget.icon, "CENTER", 0, 0)
 		widget.timer:SetJustifyH("CENTER")
+	end
+
+	if self.pestilenceBar then
+		self.pestilenceBar:SetSize(diseaseWidth, SPREAD_BAR_HEIGHT)
+		self.pestilenceBar:ClearAllPoints()
+		if diseaseV == "TOP" then
+			self.pestilenceBar:SetPoint("TOPLEFT", self.frame, "TOPLEFT", diseaseStartX, 0)
+		else
+			self.pestilenceBar:SetPoint("BOTTOMLEFT", self.frame, "BOTTOMLEFT", diseaseStartX, diseaseSize + SPREAD_BAR_GAP)
+		end
+		self.pestilenceBar:Show()
 	end
 end
 
@@ -1386,6 +1582,8 @@ function HUD:OnUpdate(elapsed)
 			self:UpdateDiseaseWidget(def, now, refresh)
 		end
 	end
+
+	self:UpdatePestilenceBar(now)
 
 	for i, slot in ipairs(self.customSlots) do
 		if slot.entry and slot.holder:IsVisible() then
@@ -1574,6 +1772,9 @@ function HUD:OnRuneUpdate()
 end
 
 function HUD:OnCombatChanged()
+	if not InCombatLockdown() then
+		self:ResetPestilenceState()
+	end
 	self:EvaluateRotation(true)
 end
 
