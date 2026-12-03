@@ -531,6 +531,7 @@ function UHUD:CreateHUD()
 	self.gnawPop = gnawPop
 	self.gnawAnim = nil
 	self.gnawWasOnCD = false
+	self.gargWasOnCD = false
 
 	if not self.petCastHooked and CastPetAction then
 		self.petCastHooked = true
@@ -545,6 +546,39 @@ function UHUD:CreateHUD()
 					local rem = (start + duration) - now
 					if rem > 0.2 then
 						UHUD:ShowGnawPopup("GNAW ON CD (" .. FormatTime(rem) .. "s)", "Wait for cooldown", 1.0, 0.55, 0.15)
+					end
+				end
+			end
+		end)
+	end
+
+	if not self.useActionHooked and UseAction and GetActionInfo then
+		self.useActionHooked = true
+		hooksecurefunc("UseAction", function(slot)
+			if not UHUD.active then return end
+			local actionType, id, subType = GetActionInfo(slot)
+			local name
+			if actionType == "spell" and id then
+				name = (GetSpellName and subType and GetSpellName(id, subType)) or GetSpellInfo(id)
+			elseif actionType == "macro" and id and GetMacroSpell then
+				name = GetMacroSpell(id)
+			end
+			if not name then return end
+
+			local now = GetTime()
+			local gargName, _, gTex = GetSpellInfo(GARGOYLE_SPELL_ID)
+			if name == gargName or name == "Summon Gargoyle" then
+				local start, duration = GetSpellCooldown(gargName or "Summon Gargoyle")
+				if start and start > 0 and duration and duration > 1.5 then
+					local rem = (start + duration) - now
+					if rem > 0.5 and (not UHUD.lastGargCdPopup or (now - UHUD.lastGargCdPopup) > 1.0) then
+						UHUD.lastGargCdPopup = now
+						UHUD:ShowCenterPopup(gTex or "Interface\\Icons\\Ability_Hunter_Pet_Bat", "GARGOYLE ON CD (" .. FormatTime(rem) .. "s)", "Wait for cooldown", 1.0, 0.55, 0.15)
+					end
+				elseif UnitPower("player", RUNIC_POWER) < 60 then
+					if not UHUD.lastGargCdPopup or (now - UHUD.lastGargCdPopup) > 1.0 then
+						UHUD.lastGargCdPopup = now
+						UHUD:ShowCenterPopup(gTex or "Interface\\Icons\\Ability_Hunter_Pet_Bat", "GARGOYLE: NEED 60 RP!", "Current RP: " .. tostring(UnitPower("player", RUNIC_POWER)), 1.0, 0.55, 0.15)
 					end
 				end
 			end
@@ -852,6 +886,25 @@ function UHUD:UpdateCooldowns(now)
 								self:ShowGnawPopup("GNAW READY!", "Ghoul stun is off cooldown", 0.20, 0.90, 1.0)
 							end
 						end
+					elseif def.isGargoyle then
+						if cdRem > 10 then
+							if not self.gargWasOnCD and cdRem > 170 then
+								if not self.lastGargPopup or (now - self.lastGargPopup) > 2.0 then
+									self.lastGargPopup = now
+									self.gargoyleEnd = now + GARGOYLE_DURATION
+									local _, _, gTex = GetSpellInfo(GARGOYLE_SPELL_ID)
+									self:ShowCenterPopup(gTex or "Interface\\Icons\\Ability_Hunter_Pet_Bat", "GARGOYLE OUT!", "30s burst active", 0.25, 1.0, 0.35)
+									PlaySound("ReadyCheck")
+								end
+							end
+							self.gargWasOnCD = true
+						elseif self.gargWasOnCD and cdRem == 0 then
+							self.gargWasOnCD = false
+							if InCombatLockdown() then
+								local _, _, gTex = GetSpellInfo(GARGOYLE_SPELL_ID)
+								self:ShowCenterPopup(gTex or "Interface\\Icons\\Ability_Hunter_Pet_Bat", "GARGOYLE READY!", "Burst cooldown ready", 0.25, 1.0, 0.35)
+							end
+						end
 					end
 					if cdRem > 0 then
 						w.tex:SetDesaturated(true)
@@ -883,6 +936,25 @@ function UHUD:UpdateCooldowns(now)
 							self.gnawWasOnCD = false
 							if InCombatLockdown() then
 								self:ShowGnawPopup("GNAW READY!", "Ghoul stun is off cooldown", 0.20, 0.90, 1.0)
+							end
+						end
+					elseif def.isGargoyle then
+						if cdRem > 10 then
+							if not self.gargWasOnCD and cdRem > 170 then
+								if not self.lastGargPopup or (now - self.lastGargPopup) > 2.0 then
+									self.lastGargPopup = now
+									self.gargoyleEnd = now + GARGOYLE_DURATION
+									local _, _, gTex = GetSpellInfo(GARGOYLE_SPELL_ID)
+									self:ShowCenterPopup(gTex or "Interface\\Icons\\Ability_Hunter_Pet_Bat", "GARGOYLE OUT!", "30s burst active", 0.25, 1.0, 0.35)
+									PlaySound("ReadyCheck")
+								end
+							end
+							self.gargWasOnCD = true
+						elseif self.gargWasOnCD and cdRem == 0 then
+							self.gargWasOnCD = false
+							if InCombatLockdown() then
+								local _, _, gTex = GetSpellInfo(GARGOYLE_SPELL_ID)
+								self:ShowCenterPopup(gTex or "Interface\\Icons\\Ability_Hunter_Pet_Bat", "GARGOYLE READY!", "Burst cooldown ready", 0.25, 1.0, 0.35)
 							end
 						end
 					end
@@ -1087,11 +1159,13 @@ function UHUD:OnPetSpellEvent(event, unit, spellName)
 			E:Print("|cffffcc00[UHUD Debug]|r PlayerSpell: " .. tostring(event) .. " spell=" .. tostring(spellName))
 		end
 
+		local isCastOk = (event == "UNIT_SPELLCAST_SUCCEEDED" or event == "UNIT_SPELLCAST_SENT")
+
 		local gargName, _, gTex = GetSpellInfo(GARGOYLE_SPELL_ID)
 		if spellName == gargName or spellName == "Summon Gargoyle" then
-			if event == "UNIT_SPELLCAST_SUCCEEDED" then
+			if isCastOk then
 				self.gargoyleEnd = now + GARGOYLE_DURATION
-				if not self.lastGargPopup or (now - self.lastGargPopup) > 0.5 then
+				if not self.lastGargPopup or (now - self.lastGargPopup) > 0.8 then
 					self.lastGargPopup = now
 					self:ShowCenterPopup(gTex or "Interface\\Icons\\Ability_Hunter_Pet_Bat", "GARGOYLE OUT!", "30s burst active", 0.25, 1.0, 0.35)
 					PlaySound("ReadyCheck")
@@ -1100,7 +1174,7 @@ function UHUD:OnPetSpellEvent(event, unit, spellName)
 				local start, duration = GetSpellCooldown(gargName or "Summon Gargoyle")
 				if start and start > 0 and duration and duration > 1.5 then
 					local rem = (start + duration) - now
-					if rem > 0.5 and (not self.lastGargCdPopup or (now - self.lastGargCdPopup) > 1.2) then
+					if rem > 0.5 and (not self.lastGargCdPopup or (now - self.lastGargCdPopup) > 1.0) then
 						self.lastGargCdPopup = now
 						self:ShowCenterPopup(gTex or "Interface\\Icons\\Ability_Hunter_Pet_Bat", "GARGOYLE ON CD (" .. FormatTime(rem) .. "s)", "Wait for cooldown", 1.0, 0.55, 0.15)
 					end
@@ -1109,11 +1183,11 @@ function UHUD:OnPetSpellEvent(event, unit, spellName)
 			return
 		end
 
-		if event ~= "UNIT_SPELLCAST_SUCCEEDED" then return end
+		if not isCastOk then return end
 
 		local chainsName, _, cTex = GetSpellInfo(CHAINS_OF_ICE_ID)
 		if spellName == chainsName or spellName == "Chains of Ice" then
-			if not self.lastChainsPopup or (now - self.lastChainsPopup) > 0.4 then
+			if not self.lastChainsPopup or (now - self.lastChainsPopup) > 0.5 then
 				self.lastChainsPopup = now
 				local targetName = UnitName("target") or "Target"
 				self:ShowCenterPopup(cTex or "Interface\\Icons\\Spell_Frost_ChainsOfIce", "CHAINS OF ICE!", "Slowed: " .. targetName, 0.25, 0.85, 1.0)
@@ -1123,7 +1197,7 @@ function UHUD:OnPetSpellEvent(event, unit, spellName)
 
 		local plagueName, _, pTex = GetSpellInfo(PLAGUE_STRIKE_ID)
 		if spellName == plagueName or spellName == "Plague Strike" then
-			if not self.lastPlaguePopup or (now - self.lastPlaguePopup) > 0.4 then
+			if not self.lastPlaguePopup or (now - self.lastPlaguePopup) > 0.5 then
 				self.lastPlaguePopup = now
 				local targetName = UnitName("target") or "Target"
 				self:ShowCenterPopup(pTex or "Interface\\Icons\\Spell_DeathKnight_EmpowerRuneBlade", "PLAGUED!", "Blood Plague -> " .. targetName, 0.55, 1.0, 0.35)
@@ -1195,14 +1269,14 @@ function UHUD:OnCombatLogEvent(_, timestamp, subEvent, sourceGUID, sourceName, s
 	end
 
 	-- 3. Plague Strike (Blood Plague)
-	if isPlayer and (spellId == PLAGUE_STRIKE_ID or spellName == "Plague Strike") then
+	if isPlayer and (spellId == PLAGUE_STRIKE_ID or spellName == "Plague Strike" or spellId == BLOOD_PLAGUE_ID or spellName == "Blood Plague") then
 		local _, _, pTex = GetSpellInfo(PLAGUE_STRIKE_ID)
 		if subEvent == "SPELL_MISSED" then
 			local reason = tostring(extra1 or "MISSED")
 			self:ShowCenterPopup(pTex or "Interface\\Icons\\Spell_DeathKnight_EmpowerRuneBlade", "PLAGUE " .. reason .. "!", destName or "Target", 1.0, 0.22, 0.22)
 			PlaySound("igQuestFailed")
-		elseif subEvent == "SPELL_DAMAGE" then
-			if not self.lastPlaguePopup or (now - self.lastPlaguePopup) > 0.4 then
+		elseif subEvent == "SPELL_DAMAGE" or subEvent == "SPELL_AURA_APPLIED" or subEvent == "SPELL_AURA_REFRESH" then
+			if not self.lastPlaguePopup or (now - self.lastPlaguePopup) > 0.5 then
 				self.lastPlaguePopup = now
 				self:ShowCenterPopup(pTex or "Interface\\Icons\\Spell_DeathKnight_EmpowerRuneBlade", "PLAGUED!", "Blood Plague -> " .. (destName or "Target"), 0.55, 1.0, 0.35)
 			end
@@ -1304,7 +1378,7 @@ function UHUD:Initialize()
 	driver:SetScript("OnEvent", function(_, event, ...)
 		if event == "COMBAT_LOG_EVENT_UNFILTERED" then
 			UHUD:OnCombatLogEvent(event, ...)
-		elseif event == "UNIT_SPELLCAST_SUCCEEDED" or event == "UNIT_SPELLCAST_FAILED" then
+		elseif event == "UNIT_SPELLCAST_SUCCEEDED" or event == "UNIT_SPELLCAST_FAILED" or event == "UNIT_SPELLCAST_SENT" then
 			UHUD:OnPetSpellEvent(event, ...)
 		elseif event == "UNIT_SPELLCAST_START" or event == "UNIT_SPELLCAST_CHANNEL_START" then
 			UHUD:OnTargetSpellCast(event, ...)
@@ -1321,6 +1395,7 @@ function UHUD:Initialize()
 	driver:RegisterEvent("UNIT_SPELLCAST_CHANNEL_START")
 	driver:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
 	driver:RegisterEvent("UNIT_SPELLCAST_FAILED")
+	driver:RegisterEvent("UNIT_SPELLCAST_SENT")
 	self.driver = driver
 
 	self:UpdateSpecMode(false)
