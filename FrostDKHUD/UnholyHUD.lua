@@ -20,6 +20,8 @@ local BLOOD_PLAGUE_ID = 55078
 local MIND_FREEZE_ID = 47528
 local STRANGULATE_ID = 47476
 local GNAW_ID = 47481
+local CHAINS_OF_ICE_ID = 45524
+local PLAGUE_STRIKE_ID = 49921
 
 local RUNE_COLORS = {
 	[1] = { 0.88, 0.16, 0.22 }, -- Blood
@@ -552,10 +554,13 @@ function UHUD:CreateHUD()
 	f:Hide()
 end
 
-function UHUD:ShowGnawPopup(mainText, subText, r, g, b)
+function UHUD:ShowCenterPopup(iconPath, mainText, subText, r, g, b)
 	if not self.gnawPop then return end
 	local p = self.gnawPop
-	p.text:SetText(mainText or "GNAW")
+	if iconPath then
+		p.icon:SetTexture(iconPath)
+	end
+	p.text:SetText(mainText or "")
 	p.text:SetTextColor(r or 1, g or 1, b or 1)
 	p.sub:SetText(subText or "")
 	p.iconBox:SetBackdropBorderColor(r or 1, g or 1, b or 1, 1)
@@ -573,6 +578,11 @@ function UHUD:ShowGnawPopup(mainText, subText, r, g, b)
 		hold = 1.25,
 		fade = 0.45,
 	}
+end
+
+function UHUD:ShowGnawPopup(mainText, subText, r, g, b)
+	local _, _, gnawTex = GetSpellInfo(GNAW_ID)
+	self:ShowCenterPopup(gnawTex or "Interface\\Icons\\Spell_DeathKnight_Gnaw_Ghoul", mainText, subText, r, g, b)
 end
 
 function UHUD:TriggerFlash(r, g, b)
@@ -1098,12 +1108,55 @@ function UHUD:OnPetSpellEvent(event, unit, spellName)
 end
 
 function UHUD:OnCombatLogEvent(_, timestamp, subEvent, sourceGUID, sourceName, sourceFlags, destGUID, destName, destFlags, spellId, spellName, spellSchool, extra1)
-	if subEvent == "SPELL_CAST_SUCCESS" and spellId == GARGOYLE_SPELL_ID and sourceGUID == UnitGUID("player") then
-		self.gargoyleEnd = GetTime() + GARGOYLE_DURATION
+	local now = GetTime()
+	local isPlayer = (sourceGUID == UnitGUID("player"))
+
+	-- 1. Summon Gargoyle
+	if isPlayer and (spellId == GARGOYLE_SPELL_ID or spellName == "Summon Gargoyle") and subEvent == "SPELL_CAST_SUCCESS" then
+		self.gargoyleEnd = now + GARGOYLE_DURATION
+		if self.active then
+			local _, _, gTex = GetSpellInfo(GARGOYLE_SPELL_ID)
+			self:ShowCenterPopup(gTex or "Interface\\Icons\\Ability_Hunter_Pet_Bat", "GARGOYLE OUT!", "30s burst active", 0.25, 1.0, 0.35)
+			PlaySound("ReadyCheck")
+		end
 		return
 	end
 
 	if not self.active then return end
+
+	-- 2. Chains of Ice
+	if isPlayer and (spellId == CHAINS_OF_ICE_ID or spellName == "Chains of Ice") then
+		local _, _, cTex = GetSpellInfo(CHAINS_OF_ICE_ID)
+		if subEvent == "SPELL_MISSED" then
+			local reason = tostring(extra1 or "MISSED")
+			self:ShowCenterPopup(cTex or "Interface\\Icons\\Spell_Frost_ChainsOfIce", "CHAINS " .. reason .. "!", destName or "Target", 1.0, 0.22, 0.22)
+			PlaySound("igQuestFailed")
+		elseif subEvent == "SPELL_AURA_APPLIED" or subEvent == "SPELL_AURA_REFRESH" then
+			if not self.lastChainsPopup or (now - self.lastChainsPopup) > 0.4 then
+				self.lastChainsPopup = now
+				self:ShowCenterPopup(cTex or "Interface\\Icons\\Spell_Frost_ChainsOfIce", "CHAINS OF ICE!", "Slowed: " .. (destName or "Target"), 0.25, 0.85, 1.0)
+			end
+		end
+		return
+	end
+
+	-- 3. Plague Strike (Blood Plague)
+	if isPlayer and (spellId == PLAGUE_STRIKE_ID or spellName == "Plague Strike") then
+		local _, _, pTex = GetSpellInfo(PLAGUE_STRIKE_ID)
+		if subEvent == "SPELL_MISSED" then
+			local reason = tostring(extra1 or "MISSED")
+			self:ShowCenterPopup(pTex or "Interface\\Icons\\Spell_DeathKnight_EmpowerRuneBlade", "PLAGUE " .. reason .. "!", destName or "Target", 1.0, 0.22, 0.22)
+			PlaySound("igQuestFailed")
+		elseif subEvent == "SPELL_DAMAGE" then
+			if not self.lastPlaguePopup or (now - self.lastPlaguePopup) > 0.4 then
+				self.lastPlaguePopup = now
+				self:ShowCenterPopup(pTex or "Interface\\Icons\\Spell_DeathKnight_EmpowerRuneBlade", "PLAGUED!", "Blood Plague -> " .. (destName or "Target"), 0.55, 1.0, 0.35)
+			end
+		end
+		return
+	end
+
+	-- 4. Ghoul Gnaw
 	local isGnaw = (spellId == GNAW_ID) or (spellName == "Gnaw")
 	if not isGnaw then return end
 
@@ -1112,7 +1165,6 @@ function UHUD:OnCombatLogEvent(_, timestamp, subEvent, sourceGUID, sourceName, s
 		or (sourceFlags and COMBATLOG_OBJECT_AFFILIATION_MINE and bit.band(sourceFlags, COMBATLOG_OBJECT_AFFILIATION_MINE) ~= 0)
 	if not isMine then return end
 
-	local now = GetTime()
 	if subEvent == "SPELL_AURA_APPLIED" then
 		self.gnawWasOnCD = true
 		self.lastGnawFeedback = now
@@ -1126,7 +1178,6 @@ function UHUD:OnCombatLogEvent(_, timestamp, subEvent, sourceGUID, sourceName, s
 		PlaySound("igQuestFailed")
 	elseif subEvent == "SPELL_CAST_SUCCESS" then
 		self.gnawWasOnCD = true
-		-- Fallback if server only emits SPELL_CAST_SUCCESS before/without SPELL_AURA_APPLIED
 		if not self.lastGnawFeedback or (now - self.lastGnawFeedback) > 0.5 then
 			self.lastGnawFeedback = now
 			self:ShowGnawPopup("GNAW CAST!", destName or "Target", 0.20, 1.0, 0.35)
