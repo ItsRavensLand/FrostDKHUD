@@ -474,7 +474,32 @@ function UHUD:CreateHUD()
 
 	E:CreateMover(f, "UnholyDKHUDMover", "Unholy DK PvP HUD", nil, nil, nil, "ALL,GENERAL")
 
+	-- Fullscreen additive screen-blink overlay (same style as FrostDKHUD)
+	local flash = CreateFrame("Frame", nil, E.UIParent)
+	flash:SetAllPoints(E.UIParent)
+	flash:SetFrameStrata("FULLSCREEN")
+	flash:EnableMouse(false)
+	flash:SetAlpha(0)
+	flash:Hide()
+
+	local fTex = flash:CreateTexture(nil, "OVERLAY")
+	fTex:SetAllPoints(flash)
+	fTex:SetTexture((E.media and E.media.blankTex) or "Interface\\Buttons\\WHITE8X8")
+	fTex:SetBlendMode("ADD")
+	flash.texture = fTex
+
+	self.flashFrame = flash
+	self.flashAlpha = 0
+
 	f:Hide()
+end
+
+function UHUD:TriggerFlash(r, g, b)
+	if not self.flashFrame then return end
+	self.flashFrame.texture:SetVertexColor(r, g, b)
+	self.flashAlpha = 0.22
+	self.flashFrame:SetAlpha(self.flashAlpha)
+	self.flashFrame:Show()
 end
 
 function UHUD:LayoutCooldowns()
@@ -831,6 +856,17 @@ function UHUD:UpdateAlertBar(now)
 					bar:SetStatusBarColor(0.85, 0.65, 0.15, 0.9)
 					bar.text:SetText(name)
 				end
+
+				-- Trigger screen blink once per new interruptible cast
+				local castKey = tostring(UnitGUID("target") or "") .. ":" .. name .. ":" .. tostring(startTime)
+				if self.lastCastFlashKey ~= castKey then
+					self.lastCastFlashKey = castKey
+					if kickReady then
+						self:TriggerFlash(0.12, 0.85, 1.0) -- Cyan blink: kick ready!
+					else
+						self:TriggerFlash(1.0, 0.65, 0.15) -- Amber blink: cast incoming (kicks on CD)
+					end
+				end
 			end
 			bar.timeText:SetText(format("%.1f", rem))
 			bar:Show()
@@ -855,6 +891,17 @@ end
 
 function UHUD:OnUpdate(elapsed)
 	if not self.active or not self.frame or not self.frame:IsShown() then return end
+
+	if self.flashAlpha and self.flashAlpha > 0 and self.flashFrame then
+		self.flashAlpha = self.flashAlpha - elapsed * 1.25
+		if self.flashAlpha <= 0 then
+			self.flashAlpha = 0
+			self.flashFrame:Hide()
+		else
+			self.flashFrame:SetAlpha(self.flashAlpha)
+		end
+	end
+
 	self.elapsed = (self.elapsed or 0) + elapsed
 	if self.elapsed < 0.05 then return end
 	self.elapsed = 0
@@ -900,6 +947,10 @@ function UHUD:UpdateSpecMode(announce)
 		self.active = false
 		if self.frame then self.frame:Hide() end
 		if self.alertBar then self.alertBar:Hide() end
+		if self.flashFrame then
+			self.flashAlpha = 0
+			self.flashFrame:Hide()
+		end
 		if frostHUD then
 			frostHUD.suppressedByUnholy = false
 			if frostHUD.ApplyAll then
