@@ -2640,6 +2640,27 @@ local function OpenOptions(msg)
 			uh:ShowGnawPopup("GNAW LANDED!", "Stunned: TestTarget", 0.20, 1.0, 0.35)
 		end
 		return
+	elseif arg == "garg" or arg == "gargoyle" then
+		local uh = E.UnholyDKHUD
+		if uh and uh.ShowCenterPopup then
+			local _, _, tex = GetSpellInfo(49206)
+			uh:ShowCenterPopup(tex or "Interface\\Icons\\Ability_Hunter_Pet_Bat", "GARGOYLE OUT!", "30s burst active", 0.25, 1.0, 0.35)
+		end
+		return
+	elseif arg == "chains" then
+		local uh = E.UnholyDKHUD
+		if uh and uh.ShowCenterPopup then
+			local _, _, tex = GetSpellInfo(45524)
+			uh:ShowCenterPopup(tex or "Interface\\Icons\\Spell_Frost_ChainsOfIce", "CHAINS OF ICE!", "Slowed: TestTarget", 0.25, 0.85, 1.0)
+		end
+		return
+	elseif arg == "plague" then
+		local uh = E.UnholyDKHUD
+		if uh and uh.ShowCenterPopup then
+			local _, _, tex = GetSpellInfo(49921)
+			uh:ShowCenterPopup(tex or "Interface\\Icons\\Spell_DeathKnight_EmpowerRuneBlade", "PLAGUED!", "Blood Plague -> TestTarget", 0.55, 1.0, 0.35)
+		end
+		return
 	elseif arg == "flash" then
 		local uh = E.UnholyDKHUD
 		if uh and uh.TriggerFlash then

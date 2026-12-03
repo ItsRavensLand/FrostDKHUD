@@ -1083,21 +1083,33 @@ function UHUD:OnPetSpellEvent(event, unit, spellName)
 	local now = GetTime()
 
 	if unit == "player" then
-		if event ~= "UNIT_SPELLCAST_SUCCEEDED" then return end
 		if self.debug then
-			E:Print("|cffffcc00[UHUD Debug]|r PlayerSpell: " .. tostring(spellName))
+			E:Print("|cffffcc00[UHUD Debug]|r PlayerSpell: " .. tostring(event) .. " spell=" .. tostring(spellName))
 		end
 
 		local gargName, _, gTex = GetSpellInfo(GARGOYLE_SPELL_ID)
 		if spellName == gargName or spellName == "Summon Gargoyle" then
-			self.gargoyleEnd = now + GARGOYLE_DURATION
-			if not self.lastGargPopup or (now - self.lastGargPopup) > 0.5 then
-				self.lastGargPopup = now
-				self:ShowCenterPopup(gTex or "Interface\\Icons\\Ability_Hunter_Pet_Bat", "GARGOYLE OUT!", "30s burst active", 0.25, 1.0, 0.35)
-				PlaySound("ReadyCheck")
+			if event == "UNIT_SPELLCAST_SUCCEEDED" then
+				self.gargoyleEnd = now + GARGOYLE_DURATION
+				if not self.lastGargPopup or (now - self.lastGargPopup) > 0.5 then
+					self.lastGargPopup = now
+					self:ShowCenterPopup(gTex or "Interface\\Icons\\Ability_Hunter_Pet_Bat", "GARGOYLE OUT!", "30s burst active", 0.25, 1.0, 0.35)
+					PlaySound("ReadyCheck")
+				end
+			elseif event == "UNIT_SPELLCAST_FAILED" then
+				local start, duration = GetSpellCooldown(gargName or "Summon Gargoyle")
+				if start and start > 0 and duration and duration > 1.5 then
+					local rem = (start + duration) - now
+					if rem > 0.5 and (not self.lastGargCdPopup or (now - self.lastGargCdPopup) > 1.2) then
+						self.lastGargCdPopup = now
+						self:ShowCenterPopup(gTex or "Interface\\Icons\\Ability_Hunter_Pet_Bat", "GARGOYLE ON CD (" .. FormatTime(rem) .. "s)", "Wait for cooldown", 1.0, 0.55, 0.15)
+					end
+				end
 			end
 			return
 		end
+
+		if event ~= "UNIT_SPELLCAST_SUCCEEDED" then return end
 
 		local chainsName, _, cTex = GetSpellInfo(CHAINS_OF_ICE_ID)
 		if spellName == chainsName or spellName == "Chains of Ice" then
@@ -1289,17 +1301,27 @@ function UHUD:Initialize()
 	driver:SetScript("OnUpdate", function(_, elapsed)
 		UHUD:OnUpdate(elapsed)
 	end)
+	driver:SetScript("OnEvent", function(_, event, ...)
+		if event == "COMBAT_LOG_EVENT_UNFILTERED" then
+			UHUD:OnCombatLogEvent(event, ...)
+		elseif event == "UNIT_SPELLCAST_SUCCEEDED" or event == "UNIT_SPELLCAST_FAILED" then
+			UHUD:OnPetSpellEvent(event, ...)
+		elseif event == "UNIT_SPELLCAST_START" or event == "UNIT_SPELLCAST_CHANNEL_START" then
+			UHUD:OnTargetSpellCast(event, ...)
+		else
+			UHUD:OnTalentChanged()
+		end
+	end)
+	driver:RegisterEvent("PLAYER_ENTERING_WORLD")
+	driver:RegisterEvent("PLAYER_TALENT_UPDATE")
+	driver:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
+	driver:RegisterEvent("SPELLS_CHANGED")
+	driver:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+	driver:RegisterEvent("UNIT_SPELLCAST_START")
+	driver:RegisterEvent("UNIT_SPELLCAST_CHANNEL_START")
+	driver:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+	driver:RegisterEvent("UNIT_SPELLCAST_FAILED")
 	self.driver = driver
-
-	self:RegisterEvent("PLAYER_ENTERING_WORLD", "OnTalentChanged")
-	self:RegisterEvent("PLAYER_TALENT_UPDATE", "OnTalentChanged")
-	self:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED", "OnTalentChanged")
-	self:RegisterEvent("SPELLS_CHANGED", "OnTalentChanged")
-	self:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED", "OnCombatLogEvent")
-	self:RegisterEvent("UNIT_SPELLCAST_START", "OnTargetSpellCast")
-	self:RegisterEvent("UNIT_SPELLCAST_CHANNEL_START", "OnTargetSpellCast")
-	self:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED", "OnPetSpellEvent")
-	self:RegisterEvent("UNIT_SPELLCAST_FAILED", "OnPetSpellEvent")
 
 	self:UpdateSpecMode(false)
 end
