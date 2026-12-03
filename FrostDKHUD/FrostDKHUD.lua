@@ -2557,6 +2557,14 @@ end
 
 local function OpenOptions(msg)
 	local arg = string.lower((tostring(msg or ""):gsub("^%s+", ""):gsub("%s+$", "")))
+	if arg == "gnaw" then
+		local uh = E.UnholyDKHUD
+		if uh and uh.ShowGnawPopup then
+			uh:ShowGnawPopup("GNAW LANDED!", "Stunned: TestTarget", 0.20, 1.0, 0.35)
+		end
+		return
+	end
+
 	if arg == "unholy" or arg == "frost" or arg == "auto" then
 		local uh = E.UnholyDKHUD
 		if uh then

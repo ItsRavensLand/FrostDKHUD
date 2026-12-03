@@ -491,7 +491,88 @@ function UHUD:CreateHUD()
 	self.flashFrame = flash
 	self.flashAlpha = 0
 
+	-- Center-screen animated popup for Ghoul Gnaw feedback (Landed / Missed / On CD / Ready)
+	local gnawPop = CreateFrame("Frame", nil, E.UIParent)
+	gnawPop:SetSize(280, 48)
+	gnawPop:SetPoint("CENTER", E.UIParent, "CENTER", 0, 120)
+	gnawPop:SetFrameStrata("FULLSCREEN")
+	gnawPop:EnableMouse(false)
+	gnawPop:Hide()
+
+	local _, _, gnawTex = GetSpellInfo(GNAW_ID)
+	local gIconBox = CreateFrame("Frame", nil, gnawPop)
+	gIconBox:SetSize(42, 42)
+	gIconBox:SetPoint("LEFT", gnawPop, "LEFT", 0, 0)
+	ApplyBox(gIconBox, "Default")
+
+	local gIcon = gIconBox:CreateTexture(nil, "ARTWORK")
+	gIcon:SetPoint("TOPLEFT", gIconBox, "TOPLEFT", 1, -1)
+	gIcon:SetPoint("BOTTOMRIGHT", gIconBox, "BOTTOMRIGHT", -1, 1)
+	gIcon:SetTexture(gnawTex or "Interface\\Icons\\Spell_DeathKnight_Gnaw_Ghoul")
+	gIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	gnawPop.iconBox = gIconBox
+	gnawPop.icon = gIcon
+
+	local gText = gnawPop:CreateFontString(nil, "OVERLAY")
+	gText:SetFont(font, 18, "OUTLINE")
+	gText:SetPoint("LEFT", gIconBox, "RIGHT", 10, 4)
+	gText:SetJustifyH("LEFT")
+	gnawPop.text = gText
+
+	local gSub = gnawPop:CreateFontString(nil, "OVERLAY")
+	gSub:SetFont(font, 11, "OUTLINE")
+	gSub:SetPoint("TOPLEFT", gText, "BOTTOMLEFT", 0, -2)
+	gSub:SetJustifyH("LEFT")
+	gSub:SetTextColor(0.85, 0.88, 0.92)
+	gnawPop.sub = gSub
+
+	self.gnawPop = gnawPop
+	self.gnawAnim = nil
+	self.gnawWasOnCD = false
+
+	if not self.petCastHooked and CastPetAction then
+		self.petCastHooked = true
+		hooksecurefunc("CastPetAction", function(slot)
+			if not UHUD.active then return end
+			local name = GetPetActionInfo and GetPetActionInfo(slot)
+			local gnawName = GetSpellInfo(GNAW_ID) or "Gnaw"
+			if name == gnawName then
+				local start, duration = GetPetActionCooldown(slot)
+				local now = GetTime()
+				if start and start > 0 and duration and duration > 1.5 then
+					local rem = (start + duration) - now
+					if rem > 0.2 then
+						UHUD:ShowGnawPopup("GNAW ON CD (" .. FormatTime(rem) .. "s)", "Wait for cooldown", 1.0, 0.55, 0.15)
+					end
+				end
+			end
+		end)
+	end
+
 	f:Hide()
+end
+
+function UHUD:ShowGnawPopup(mainText, subText, r, g, b)
+	if not self.gnawPop then return end
+	local p = self.gnawPop
+	p.text:SetText(mainText or "GNAW")
+	p.text:SetTextColor(r or 1, g or 1, b or 1)
+	p.sub:SetText(subText or "")
+	p.iconBox:SetBackdropBorderColor(r or 1, g or 1, b or 1, 1)
+
+	local w = max(180, (p.text:GetStringWidth() or 140) + 56)
+	p:SetWidth(w)
+	p:SetScale(1.35)
+	p:SetAlpha(1)
+	p:ClearAllPoints()
+	p:SetPoint("CENTER", E.UIParent, "CENTER", 0, 120)
+	p:Show()
+
+	self.gnawAnim = {
+		elapsed = 0,
+		hold = 1.25,
+		fade = 0.45,
+	}
 end
 
 function UHUD:TriggerFlash(r, g, b)
@@ -752,6 +833,16 @@ function UHUD:UpdateCooldowns(now)
 				else
 					w.sub:SetText("")
 					local cdRem = (start and start > 0 and duration and duration > 1.5) and ((start + duration) - now) or 0
+					if def.isPet then
+						if cdRem > 0 then
+							self.gnawWasOnCD = true
+						elseif self.gnawWasOnCD then
+							self.gnawWasOnCD = false
+							if InCombatLockdown() then
+								self:ShowGnawPopup("GNAW READY!", "Ghoul stun is off cooldown", 0.20, 0.90, 1.0)
+							end
+						end
+					end
 					if cdRem > 0 then
 						w.tex:SetDesaturated(true)
 						w.tex:SetAlpha(0.42)
@@ -775,6 +866,16 @@ function UHUD:UpdateCooldowns(now)
 					w:SetBackdropBorderColor(0.2, 0.2, 0.2, 0.8)
 				else
 					local cdRem = (start and start > 0 and duration and duration > 1.5) and ((start + duration) - now) or 0
+					if def.isPet then
+						if cdRem > 0 then
+							self.gnawWasOnCD = true
+						elseif self.gnawWasOnCD then
+							self.gnawWasOnCD = false
+							if InCombatLockdown() then
+								self:ShowGnawPopup("GNAW READY!", "Ghoul stun is off cooldown", 0.20, 0.90, 1.0)
+							end
+						end
+					end
 					if cdRem > 0 then
 						w.tex:SetDesaturated(true)
 						w.tex:SetAlpha(0.42)
@@ -902,6 +1003,30 @@ function UHUD:OnUpdate(elapsed)
 		end
 	end
 
+	-- Smooth pop-in -> hold -> drift-up fade-out animation for Gnaw center popup
+	if self.gnawAnim and self.gnawPop then
+		local a = self.gnawAnim
+		a.elapsed = a.elapsed + elapsed
+		local t = a.elapsed
+		if t < 0.14 then
+			local prog = t / 0.14
+			self.gnawPop:SetScale(1.35 - 0.35 * prog)
+			self.gnawPop:SetAlpha(1)
+		elseif t < a.hold then
+			self.gnawPop:SetScale(1.0)
+			self.gnawPop:SetAlpha(1)
+		elseif t < (a.hold + a.fade) then
+			local fprog = (t - a.hold) / a.fade
+			self.gnawPop:SetScale(1.0)
+			self.gnawPop:SetAlpha(max(0, 1 - fprog))
+			self.gnawPop:ClearAllPoints()
+			self.gnawPop:SetPoint("CENTER", E.UIParent, "CENTER", 0, 120 + floor(fprog * 26))
+		else
+			self.gnawPop:Hide()
+			self.gnawAnim = nil
+		end
+	end
+
 	self.elapsed = (self.elapsed or 0) + elapsed
 	if self.elapsed < 0.05 then return end
 	self.elapsed = 0
@@ -914,9 +1039,25 @@ function UHUD:OnUpdate(elapsed)
 	self:UpdateAlertBar(now)
 end
 
-function UHUD:OnCombatLogEvent(_, timestamp, subEvent, sourceGUID, sourceName, sourceFlags, destGUID, destName, destFlags, spellId)
+function UHUD:OnCombatLogEvent(_, timestamp, subEvent, sourceGUID, sourceName, sourceFlags, destGUID, destName, destFlags, spellId, spellName, spellSchool, extra1)
 	if subEvent == "SPELL_CAST_SUCCESS" and spellId == GARGOYLE_SPELL_ID and sourceGUID == UnitGUID("player") then
 		self.gargoyleEnd = GetTime() + GARGOYLE_DURATION
+		return
+	end
+
+	if not self.active or spellId ~= GNAW_ID then return end
+	local petGUID = UnitGUID("pet")
+	if not petGUID or sourceGUID ~= petGUID then return end
+
+	if subEvent == "SPELL_AURA_APPLIED" then
+		self.gnawWasOnCD = true
+		self:ShowGnawPopup("GNAW LANDED!", "Stunned: " .. (destName or "Target"), 0.20, 1.0, 0.35)
+		PlaySound("ReadyCheck")
+	elseif subEvent == "SPELL_MISSED" then
+		self.gnawWasOnCD = true
+		local reason = tostring(extra1 or "MISSED")
+		self:ShowGnawPopup("GNAW " .. reason .. "!", destName or "Target", 1.0, 0.22, 0.22)
+		PlaySound("igQuestFailed")
 	end
 end
 
