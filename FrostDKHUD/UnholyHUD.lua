@@ -581,6 +581,65 @@ function UHUD:CreateHUD()
 						UHUD:ShowCenterPopup(gTex or "Interface\\Icons\\Ability_Hunter_Pet_Bat", "GARGOYLE: NEED 60 RP!", "Current RP: " .. tostring(UnitPower("player", RUNIC_POWER)), 1.0, 0.55, 0.15)
 					end
 				end
+				return
+			end
+
+			local chainsName, _, cTex = GetSpellInfo(CHAINS_OF_ICE_ID)
+			if name == chainsName or name == "Chains of Ice" then
+				local hasEnemy = UnitExists("target") and UnitCanAttack("player", "target") and not UnitIsDead("target")
+				if not hasEnemy then return end
+				local inRange = IsSpellInRange and IsSpellInRange(chainsName or "Chains of Ice", "target")
+				if inRange == 0 then
+					if not UHUD.lastChainsWarn or (now - UHUD.lastChainsWarn) > 1.0 then
+						UHUD.lastChainsWarn = now
+						UHUD:ShowCenterPopup(cTex or "Interface\\Icons\\Spell_Frost_ChainsOfIce", "CHAINS: OUT OF RANGE!", UnitName("target") or "Target", 1.0, 0.25, 0.25)
+					end
+					return
+				end
+				local usable = IsUsableSpell and IsUsableSpell(chainsName or "Chains of Ice")
+				local start, duration = GetSpellCooldown(chainsName or "Chains of Ice")
+				local onCD = start and start > 0 and duration and duration > 0 and ((start + duration) - now) > 0.15
+				if not usable then
+					if not UHUD.lastChainsWarn or (now - UHUD.lastChainsWarn) > 1.0 then
+						UHUD.lastChainsWarn = now
+						UHUD:ShowCenterPopup(cTex or "Interface\\Icons\\Spell_Frost_ChainsOfIce", "CHAINS: NO RUNE!", "Need Frost/Death rune", 1.0, 0.55, 0.15)
+					end
+				elseif not onCD then
+					if not UHUD.lastChainsPopup or (now - UHUD.lastChainsPopup) > 0.6 then
+						UHUD.lastChainsPopup = now
+						UHUD:ShowCenterPopup(cTex or "Interface\\Icons\\Spell_Frost_ChainsOfIce", "CHAINS OF ICE!", "Slowed: " .. (UnitName("target") or "Target"), 0.25, 0.85, 1.0)
+					end
+				end
+				return
+			end
+
+			local plagueName, _, pTex = GetSpellInfo(PLAGUE_STRIKE_ID)
+			if name == plagueName or name == "Plague Strike" then
+				local hasEnemy = UnitExists("target") and UnitCanAttack("player", "target") and not UnitIsDead("target")
+				if not hasEnemy then return end
+				local inRange = IsSpellInRange and IsSpellInRange(plagueName or "Plague Strike", "target")
+				if inRange == 0 then
+					if not UHUD.lastPlagueWarn or (now - UHUD.lastPlagueWarn) > 1.0 then
+						UHUD.lastPlagueWarn = now
+						UHUD:ShowCenterPopup(pTex or "Interface\\Icons\\Spell_DeathKnight_EmpowerRuneBlade", "PLAGUE: OUT OF RANGE!", UnitName("target") or "Target", 1.0, 0.25, 0.25)
+					end
+					return
+				end
+				local usable = IsUsableSpell and IsUsableSpell(plagueName or "Plague Strike")
+				local start, duration = GetSpellCooldown(plagueName or "Plague Strike")
+				local onCD = start and start > 0 and duration and duration > 0 and ((start + duration) - now) > 0.15
+				if not usable then
+					if not UHUD.lastPlagueWarn or (now - UHUD.lastPlagueWarn) > 1.0 then
+						UHUD.lastPlagueWarn = now
+						UHUD:ShowCenterPopup(pTex or "Interface\\Icons\\Spell_DeathKnight_EmpowerRuneBlade", "PLAGUE: NO RUNE!", "Need Unholy/Death rune", 1.0, 0.55, 0.15)
+					end
+				elseif not onCD then
+					if not UHUD.lastPlaguePopup or (now - UHUD.lastPlaguePopup) > 0.6 then
+						UHUD.lastPlaguePopup = now
+						UHUD:ShowCenterPopup(pTex or "Interface\\Icons\\Spell_DeathKnight_EmpowerRuneBlade", "PLAGUED!", "Blood Plague -> " .. (UnitName("target") or "Target"), 0.55, 1.0, 0.35)
+					end
+				end
+				return
 			end
 		end)
 	end
@@ -818,6 +877,43 @@ function UHUD:UpdateTopRow(now)
 			icon:ClearAllPoints()
 			icon:SetPoint("TOPLEFT", self.frame, "TOPLEFT", icon.baseX + shakeX, -6)
 		end
+	end
+
+	-- Detect Chains of Ice & Blood Plague newly applied/refreshed on current target
+	if hasEnemyTarget and targetGUID then
+		local chainsName, _, cTex = GetSpellInfo(CHAINS_OF_ICE_ID)
+		local _, _, chainsExp = FindTargetOwnDebuff(chainsName or "Chains of Ice")
+		local bpName = self.bpIcon and self.bpIcon.spellName or "Blood Plague"
+		local _, _, bpExp = FindTargetOwnDebuff(bpName)
+
+		if self.trackedTargetGUID ~= targetGUID then
+			self.trackedTargetGUID = targetGUID
+			self.trackedChainsExp = chainsExp or 0
+			self.trackedBPExp = bpExp or 0
+		else
+			local curChains = chainsExp or 0
+			if curChains > (self.trackedChainsExp or 0) + 0.5 then
+				if not self.lastChainsPopup or (now - self.lastChainsPopup) > 0.6 then
+					self.lastChainsPopup = now
+					self:ShowCenterPopup(cTex or "Interface\\Icons\\Spell_Frost_ChainsOfIce", "CHAINS OF ICE!", "Slowed: " .. (UnitName("target") or "Target"), 0.25, 0.85, 1.0)
+				end
+			end
+			self.trackedChainsExp = curChains
+
+			local curBP = bpExp or 0
+			if curBP > (self.trackedBPExp or 0) + 0.5 then
+				if not self.lastPlaguePopup or (now - self.lastPlaguePopup) > 0.6 then
+					self.lastPlaguePopup = now
+					local _, _, pTex = GetSpellInfo(PLAGUE_STRIKE_ID)
+					self:ShowCenterPopup(pTex or "Interface\\Icons\\Spell_DeathKnight_EmpowerRuneBlade", "PLAGUED!", "Blood Plague -> " .. (UnitName("target") or "Target"), 0.55, 1.0, 0.35)
+				end
+			end
+			self.trackedBPExp = curBP
+		end
+	else
+		self.trackedTargetGUID = nil
+		self.trackedChainsExp = 0
+		self.trackedBPExp = 0
 	end
 
 	-- Bone Shield (charges + duration + alert if missing!)
