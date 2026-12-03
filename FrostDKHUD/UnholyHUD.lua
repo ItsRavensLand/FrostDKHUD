@@ -578,7 +578,7 @@ end
 function UHUD:TriggerFlash(r, g, b)
 	if not self.flashFrame then return end
 	self.flashFrame.texture:SetVertexColor(r, g, b)
-	self.flashAlpha = 0.22
+	self.flashAlpha = 0.42
 	self.flashFrame:SetAlpha(self.flashAlpha)
 	self.flashFrame:Show()
 end
@@ -994,7 +994,7 @@ function UHUD:OnUpdate(elapsed)
 	if not self.active or not self.frame or not self.frame:IsShown() then return end
 
 	if self.flashAlpha and self.flashAlpha > 0 and self.flashFrame then
-		self.flashAlpha = self.flashAlpha - elapsed * 1.25
+		self.flashAlpha = self.flashAlpha - elapsed * 0.85
 		if self.flashAlpha <= 0 then
 			self.flashAlpha = 0
 			self.flashFrame:Hide()
@@ -1039,25 +1039,63 @@ function UHUD:OnUpdate(elapsed)
 	self:UpdateAlertBar(now)
 end
 
+function UHUD:OnTargetSpellCast(_, unit)
+	if not self.active or unit ~= "target" then return end
+	if not UnitExists("target") or not UnitCanAttack("player", "target") then return end
+
+	local name, _, _, _, startTime, endTime, _, _, notInterruptible = UnitCastingInfo("target")
+	if not name then
+		name, _, _, _, startTime, endTime, _, notInterruptible = UnitChannelInfo("target")
+	end
+	if not name or notInterruptible then return end
+
+	local castKey = tostring(UnitGUID("target") or "") .. ":" .. name .. ":" .. tostring(startTime or 0)
+	if self.lastCastFlashKey ~= castKey then
+		self.lastCastFlashKey = castKey
+		local kickReady = IsInterruptReady()
+		if kickReady then
+			self:TriggerFlash(0.12, 0.85, 1.0) -- Bright cyan screen blink: kick ready!
+		else
+			self:TriggerFlash(1.0, 0.65, 0.15) -- Warm amber blink: kick on CD
+		end
+	end
+end
+
 function UHUD:OnCombatLogEvent(_, timestamp, subEvent, sourceGUID, sourceName, sourceFlags, destGUID, destName, destFlags, spellId, spellName, spellSchool, extra1)
 	if subEvent == "SPELL_CAST_SUCCESS" and spellId == GARGOYLE_SPELL_ID and sourceGUID == UnitGUID("player") then
 		self.gargoyleEnd = GetTime() + GARGOYLE_DURATION
 		return
 	end
 
-	if not self.active or spellId ~= GNAW_ID then return end
-	local petGUID = UnitGUID("pet")
-	if not petGUID or sourceGUID ~= petGUID then return end
+	if not self.active then return end
+	local isGnaw = (spellId == GNAW_ID) or (spellName == "Gnaw")
+	if not isGnaw then return end
 
+	local petGUID = UnitGUID("pet")
+	local isMine = (petGUID and sourceGUID == petGUID)
+		or (sourceFlags and COMBATLOG_OBJECT_AFFILIATION_MINE and bit.band(sourceFlags, COMBATLOG_OBJECT_AFFILIATION_MINE) ~= 0)
+	if not isMine then return end
+
+	local now = GetTime()
 	if subEvent == "SPELL_AURA_APPLIED" then
 		self.gnawWasOnCD = true
+		self.lastGnawFeedback = now
 		self:ShowGnawPopup("GNAW LANDED!", "Stunned: " .. (destName or "Target"), 0.20, 1.0, 0.35)
 		PlaySound("ReadyCheck")
 	elseif subEvent == "SPELL_MISSED" then
 		self.gnawWasOnCD = true
+		self.lastGnawFeedback = now
 		local reason = tostring(extra1 or "MISSED")
 		self:ShowGnawPopup("GNAW " .. reason .. "!", destName or "Target", 1.0, 0.22, 0.22)
 		PlaySound("igQuestFailed")
+	elseif subEvent == "SPELL_CAST_SUCCESS" then
+		self.gnawWasOnCD = true
+		-- Fallback if server only emits SPELL_CAST_SUCCESS before/without SPELL_AURA_APPLIED
+		if not self.lastGnawFeedback or (now - self.lastGnawFeedback) > 0.5 then
+			self.lastGnawFeedback = now
+			self:ShowGnawPopup("GNAW CAST!", destName or "Target", 0.20, 1.0, 0.35)
+			PlaySound("ReadyCheck")
+		end
 	end
 end
 
@@ -1129,6 +1167,8 @@ function UHUD:Initialize()
 	self:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED", "OnTalentChanged")
 	self:RegisterEvent("SPELLS_CHANGED", "OnTalentChanged")
 	self:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED", "OnCombatLogEvent")
+	self:RegisterEvent("UNIT_SPELLCAST_START", "OnTargetSpellCast")
+	self:RegisterEvent("UNIT_SPELLCAST_CHANNEL_START", "OnTargetSpellCast")
 
 	self:UpdateSpecMode(false)
 end
