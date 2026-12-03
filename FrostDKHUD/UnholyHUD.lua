@@ -1,0 +1,775 @@
+--[[--------------------------------------------------------------------------
+	UnholyHUD - Unholy Death Knight PvP HUD (WotLK 3.3.5a / ElvUI 6.09 / Lua 5.1)
+	Auto-activates when Unholy spec is detected (Summon Gargoyle / Bone Shield /
+	Unholy talent tree), leaving FrostDKHUD untouched when in Frost spec.
+--------------------------------------------------------------------------]]
+
+local E, L, V, P, G = unpack(ElvUI)
+local UHUD = E:NewModule("UnholyDKHUD", "AceEvent-3.0")
+E.UnholyDKHUD = UHUD
+
+local floor, ceil, max, min, sin = math.floor, math.ceil, math.max, math.min, math.sin
+local format = string.format
+
+local RUNIC_POWER = SPELL_POWER_RUNIC_POWER or 6
+local GARGOYLE_SPELL_ID = 49206
+local GARGOYLE_DURATION = 30
+local BONE_SHIELD_ID = 49222
+local FROST_FEVER_ID = 55095
+local BLOOD_PLAGUE_ID = 55078
+local MIND_FREEZE_ID = 47528
+local STRANGULATE_ID = 47476
+local GNAW_ID = 47481
+
+local RUNE_COLORS = {
+	[1] = { 0.88, 0.16, 0.22 }, -- Blood
+	[2] = { 0.22, 0.86, 0.28 }, -- Unholy
+	[3] = { 0.22, 0.74, 1.00 }, -- Frost
+	[4] = { 0.78, 0.34, 0.96 }, -- Death
+}
+
+local DISARM_DEBUFFS = {
+	["Dismantle"] = true,
+	["Disarm"] = true,
+	["Psychic Horror"] = true,
+	["Chimera Shot - Scorpid"] = true,
+	["Snatch"] = true,
+}
+
+local STUN_DEBUFFS = {
+	["Kidney Shot"] = true,
+	["Cheap Shot"] = true,
+	["Hammer of Justice"] = true,
+	["Intercept"] = true,
+	["Charge Stun"] = true,
+	["Shockwave"] = true,
+	["Concussion Blow"] = true,
+	["Deep Freeze"] = true,
+	["Bash"] = true,
+	["Pounce"] = true,
+	["Maim"] = true,
+	["Gnaw"] = true,
+	["Shadowfury"] = true,
+	["War Stomp"] = true,
+}
+
+local COOLDOWNS = {
+	{ key = "gargoyle",    spellID = 49206, name = "Summon Gargoyle",    isGargoyle = true },
+	{ key = "ams",         spellID = 48707, name = "Anti-Magic Shell",   buffName = "Anti-Magic Shell" },
+	{ key = "amz",         spellID = 51052, name = "Anti-Magic Zone",    optional = true },
+	{ key = "ibf",         spellID = 48792, name = "Icebound Fortitude", buffName = "Icebound Fortitude" },
+	{ key = "lichborne",   spellID = 49039, name = "Lichborne",          buffName = "Lichborne", optional = true },
+	{ key = "deathPact",   spellID = 48743, name = "Death Pact",         isPact = true },
+	{ key = "gnaw",        spellID = 47481, name = "Gnaw",               isPet = true },
+	{ key = "strangulate", spellID = 47476, name = "Strangulate" },
+	{ key = "mindFreeze",  spellID = 47528, name = "Mind Freeze" },
+}
+
+local HUD_WIDTH = 286
+local BAR_H_RUNE = 10
+local BAR_H_RP = 16
+local TOP_ICON_SIZE = 34
+local CD_ICON_SIZE = 28
+local CD_GAP = 4
+
+-- Helpers -----------------------------------------------------------
+
+local function FormatTime(sec)
+	if not sec or sec <= 0 then return "" end
+	if sec >= 60 then
+		return format("%dm", ceil(sec / 60))
+	elseif sec < 3 then
+		return format("%.1f", sec)
+	else
+		return format("%d", ceil(sec))
+	end
+end
+
+local function ApplyBox(f, template)
+	if f.SetTemplate then
+		f:SetTemplate(template or "Default")
+	else
+		f:SetBackdrop({
+			bgFile = "Interface\\Buttons\\WHITE8X8",
+			edgeFile = "Interface\\Buttons\\WHITE8X8",
+			edgeSize = 1,
+		})
+		f:SetBackdropColor(0.06, 0.06, 0.09, 0.88)
+		f:SetBackdropBorderColor(0, 0, 0, 1)
+	end
+end
+
+local function FindPlayerBuff(spellName)
+	if not spellName then return nil end
+	for i = 1, 40 do
+		local name, _, icon, count, _, duration, expirationTime = UnitBuff("player", i)
+		if not name then break end
+		if name == spellName then
+			return count or 0, duration or 0, expirationTime or 0, icon
+		end
+	end
+	return nil
+end
+
+local function FindTargetOwnDebuff(spellName)
+	if not spellName or not UnitExists("target") then return nil end
+	for i = 1, 40 do
+		local name, _, icon, count, _, duration, expirationTime, unitCaster = UnitDebuff("target", i)
+		if not name then break end
+		if name == spellName and (unitCaster == "player" or unitCaster == "pet") then
+			return count or 0, duration or 0, expirationTime or 0, icon
+		end
+	end
+	return nil
+end
+
+local function GetCooldownInfo(entry)
+	if entry.isPet then
+		if not UnitExists("pet") then
+			return nil, nil, false -- no pet
+		end
+		local spellName = entry.spellName or entry.name
+		if GetPetActionInfo and GetPetActionCooldown then
+			for i = 1, NUM_PET_ACTION_SLOTS or 10 do
+				local name = GetPetActionInfo(i)
+				if name == spellName then
+					local start, duration, enable = GetPetActionCooldown(i)
+					return start or 0, duration or 0, true
+				end
+			end
+		end
+		local start, duration = GetSpellCooldown(spellName)
+		return start or 0, duration or 0, true
+	end
+
+	local spellName = entry.spellName or entry.name
+	local start, duration = GetSpellCooldown(spellName)
+	return start or 0, duration or 0, true
+end
+
+local function IsInterruptReady()
+	local now = GetTime()
+	local mfName = GetSpellInfo(MIND_FREEZE_ID)
+	if mfName then
+		local s, d = GetSpellCooldown(mfName)
+		if not s or s == 0 or (d and d <= 1.5) or (s + d <= now) then
+			return true, "Mind Freeze"
+		end
+	end
+	local stName = GetSpellInfo(STRANGULATE_ID)
+	if stName then
+		local s, d = GetSpellCooldown(stName)
+		if not s or s == 0 or (d and d <= 1.5) or (s + d <= now) then
+			return true, "Strangulate"
+		end
+	end
+	return false, nil
+end
+
+-- Spec Detection (WotLK 3.3.5a) -------------------------------------
+
+function UHUD:DetectSpec()
+	local _, classFile = UnitClass("player")
+	if classFile ~= "DEATHKNIGHT" then return "OTHER" end
+
+	-- Manual override via /fdk spec <frost|unholy|auto>
+	if self.specOverride == "FROST" or self.specOverride == "UNHOLY" then
+		return self.specOverride
+	end
+
+	-- 1. Check signature learned spells (Summon Gargoyle / Bone Shield vs Howling Blast / Unbreakable Armor)
+	if IsSpellKnown then
+		if IsSpellKnown(49206) or IsSpellKnown(49222) then
+			return "UNHOLY"
+		end
+		if IsSpellKnown(49184) or IsSpellKnown(51271) then
+			return "FROST"
+		end
+	end
+
+	-- 2. Fallback: compare talent points in Frost (tab 2) vs Unholy (tab 3)
+	if GetTalentTabInfo then
+		local _, _, frostPts = GetTalentTabInfo(2)
+		local _, _, unholyPts = GetTalentTabInfo(3)
+		frostPts = frostPts or 0
+		unholyPts = unholyPts or 0
+		if unholyPts > frostPts and unholyPts >= 20 then
+			return "UNHOLY"
+		end
+	end
+
+	return "FROST"
+end
+
+-- UI Construction ---------------------------------------------------
+
+local function CreateIconButton(parent, size, font)
+	local btn = CreateFrame("Frame", nil, parent)
+	btn:SetSize(size, size)
+	btn:EnableMouse(true)
+	ApplyBox(btn, "Default")
+
+	local tex = btn:CreateTexture(nil, "ARTWORK")
+	tex:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
+	tex:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, 1)
+	tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	btn.tex = tex
+
+	local timer = btn:CreateFontString(nil, "OVERLAY")
+	timer:SetFont(font, max(10, floor(size * 0.36)), "OUTLINE")
+	timer:SetPoint("CENTER", btn, "CENTER", 0, 0)
+	timer:SetJustifyH("CENTER")
+	btn.timer = timer
+
+	local stack = btn:CreateFontString(nil, "OVERLAY")
+	stack:SetFont(font, max(9, floor(size * 0.30)), "OUTLINE")
+	stack:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, 1)
+	stack:SetJustifyH("RIGHT")
+	btn.stack = stack
+
+	local sub = btn:CreateFontString(nil, "OVERLAY")
+	sub:SetFont(font, 8, "OUTLINE")
+	sub:SetPoint("TOP", btn, "TOP", 0, -1)
+	sub:SetJustifyH("CENTER")
+	btn.sub = sub
+
+	return btn
+end
+
+function UHUD:CreateHUD()
+	if self.frame then return end
+
+	local font = (E.media and E.media.normFont) or "Fonts\\FRIZQT__.TTF"
+	self.font = font
+
+	local f = CreateFrame("Frame", "UnholyDKHUDFrame", E.UIParent)
+	f:SetSize(HUD_WIDTH, 108)
+	f:SetPoint("CENTER", E.UIParent, "CENTER", 0, -195)
+	f:SetFrameStrata("MEDIUM")
+	f:EnableMouse(false)
+	ApplyBox(f, "Transparent")
+	self.frame = f
+
+	-- Optional Target Castbar / CC Alert strip right above the HUD
+	local alertBar = CreateFrame("StatusBar", nil, f)
+	alertBar:SetSize(HUD_WIDTH, 16)
+	alertBar:SetPoint("BOTTOMLEFT", f, "TOPLEFT", 0, 4)
+	alertBar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+	alertBar:SetMinMaxValues(0, 1)
+	alertBar:SetValue(0)
+	ApplyBox(alertBar, "Default")
+
+	local alertIcon = alertBar:CreateTexture(nil, "OVERLAY")
+	alertIcon:SetSize(14, 14)
+	alertIcon:SetPoint("LEFT", alertBar, "LEFT", 1, 0)
+	alertIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	alertBar.icon = alertIcon
+
+	local alertText = alertBar:CreateFontString(nil, "OVERLAY")
+	alertText:SetFont(font, 10, "OUTLINE")
+	alertText:SetPoint("LEFT", alertIcon, "RIGHT", 4, 0)
+	alertText:SetJustifyH("LEFT")
+	alertBar.text = alertText
+
+	local alertTime = alertBar:CreateFontString(nil, "OVERLAY")
+	alertTime:SetFont(font, 10, "OUTLINE")
+	alertTime:SetPoint("RIGHT", alertBar, "RIGHT", -4, 0)
+	alertTime:SetJustifyH("RIGHT")
+	alertBar.timeText = alertTime
+	alertBar:Hide()
+	self.alertBar = alertBar
+
+	-- Top Row: Frost Fever, Blood Plague, Bone Shield (centered cleanly)
+	local topRowW = TOP_ICON_SIZE * 3 + 12
+	local topStartX = floor((HUD_WIDTH - topRowW) / 2)
+
+	local ffName, _, ffIcon = GetSpellInfo(FROST_FEVER_ID)
+	local bpName, _, bpIcon = GetSpellInfo(BLOOD_PLAGUE_ID)
+	local bsName, _, bsIcon = GetSpellInfo(BONE_SHIELD_ID)
+
+	self.ffIcon = CreateIconButton(f, TOP_ICON_SIZE, font)
+	self.ffIcon:SetPoint("TOPLEFT", f, "TOPLEFT", topStartX, -6)
+	self.ffIcon.tex:SetTexture(ffIcon or "Interface\\Icons\\Spell_DeathKnight_FrostFever")
+	self.ffIcon.spellName = ffName or "Frost Fever"
+
+	self.bpIcon = CreateIconButton(f, TOP_ICON_SIZE, font)
+	self.bpIcon:SetPoint("LEFT", self.ffIcon, "RIGHT", 6, 0)
+	self.bpIcon.tex:SetTexture(bpIcon or "Interface\\Icons\\Spell_DeathKnight_BloodPlague")
+	self.bpIcon.spellName = bpName or "Blood Plague"
+
+	self.bsIcon = CreateIconButton(f, TOP_ICON_SIZE, font)
+	self.bsIcon:SetPoint("LEFT", self.bpIcon, "RIGHT", 6, 0)
+	self.bsIcon.tex:SetTexture(bsIcon or "Interface\\Icons\\INV_Chest_Leather_13")
+	self.bsIcon.spellName = bsName or "Bone Shield"
+
+	local function AttachSimpleTooltip(btn, title, desc)
+		btn:SetScript("OnEnter", function(owner)
+			GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+			GameTooltip:SetText(title, 1, 1, 1)
+			GameTooltip:AddLine(desc, 0.8, 0.8, 0.8)
+			GameTooltip:Show()
+		end)
+		btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	end
+	AttachSimpleTooltip(self.ffIcon, self.ffIcon.spellName, "Target Frost Fever timer (<3s or missing highlights red)")
+	AttachSimpleTooltip(self.bpIcon, self.bpIcon.spellName, "Target Blood Plague timer (<3s or missing highlights red)")
+	AttachSimpleTooltip(self.bsIcon, self.bsIcon.spellName, "Bone Shield charges & duration (alerts when missing)")
+
+	-- Middle Row 1: 6 Individual Rune Bars
+	self.runeBars = {}
+	local runeGap = 3
+	local runeTotalW = HUD_WIDTH - 12
+	local runeW = floor((runeTotalW - runeGap * 5) / 6)
+	local runeStartX = floor((HUD_WIDTH - (runeW * 6 + runeGap * 5)) / 2)
+	local runeY = -(6 + TOP_ICON_SIZE + 5)
+
+	for i = 1, 6 do
+		local bar = CreateFrame("StatusBar", nil, f)
+		bar:SetSize(runeW, BAR_H_RUNE)
+		bar:SetPoint("TOPLEFT", f, "TOPLEFT", runeStartX + (i - 1) * (runeW + runeGap), runeY)
+		bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+		bar:SetMinMaxValues(0, 1)
+		bar:SetValue(1)
+		ApplyBox(bar, "Default")
+
+		local cdTxt = bar:CreateFontString(nil, "OVERLAY")
+		cdTxt:SetFont(font, 8, "OUTLINE")
+		cdTxt:SetPoint("CENTER", bar, "CENTER", 0, 0)
+		bar.cdText = cdTxt
+		self.runeBars[i] = bar
+	end
+
+	-- Middle Row 2: Runic Power Bar with 40 RP (DC/Pact) & 60 RP (Gargoyle) markers
+	local rpBar = CreateFrame("StatusBar", nil, f)
+	rpBar:SetSize(runeW * 6 + runeGap * 5, BAR_H_RP)
+	rpBar:SetPoint("TOPLEFT", f, "TOPLEFT", runeStartX, runeY - BAR_H_RUNE - 3)
+	rpBar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+	rpBar:SetStatusBarColor(0.08, 0.65, 0.95)
+	rpBar:SetMinMaxValues(0, 100)
+	rpBar:SetValue(0)
+	ApplyBox(rpBar, "Default")
+
+	local rpText = rpBar:CreateFontString(nil, "OVERLAY")
+	rpText:SetFont(font, 11, "OUTLINE")
+	rpText:SetPoint("CENTER", rpBar, "CENTER", 0, 0)
+	rpText:SetTextColor(1, 1, 1)
+	rpBar.text = rpText
+
+	-- 40 RP Marker (Death Coil / Death Pact)
+	local mark40 = rpBar:CreateTexture(nil, "OVERLAY")
+	mark40:SetSize(2, BAR_H_RP - 2)
+	mark40:SetTexture("Interface\\Buttons\\WHITE8X8")
+	mark40:SetVertexColor(1.0, 0.85, 0.15, 0.95)
+	rpBar.mark40 = mark40
+
+	-- 60 RP Marker (Summon Gargoyle)
+	local mark60 = rpBar:CreateTexture(nil, "OVERLAY")
+	mark60:SetSize(2, BAR_H_RP - 2)
+	mark60:SetTexture("Interface\\Buttons\\WHITE8X8")
+	mark60:SetVertexColor(0.25, 1.0, 0.35, 1.0)
+	rpBar.mark60 = mark60
+
+	self.rpBar = rpBar
+
+	-- Bottom Row: Core Unholy PvP Cooldown Icons
+	self.cdWidgets = {}
+	for _, def in ipairs(COOLDOWNS) do
+		local sName, _, sIcon = GetSpellInfo(def.spellID)
+		def.spellName = sName or def.name
+		def.iconPath = sIcon or "Interface\\Icons\\INV_Misc_QuestionMark"
+
+		local w = CreateIconButton(f, CD_ICON_SIZE, font)
+		w.tex:SetTexture(def.iconPath)
+		w.def = def
+		w:SetScript("OnEnter", function(owner)
+			GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+			GameTooltip:SetHyperlink("spell:" .. def.spellID)
+			GameTooltip:Show()
+		end)
+		w:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		self.cdWidgets[#self.cdWidgets + 1] = w
+	end
+
+	self:LayoutCooldowns()
+
+	E:CreateMover(f, "UnholyDKHUDMover", "Unholy DK PvP HUD", nil, nil, nil, "ALL,GENERAL")
+
+	f:Hide()
+end
+
+function UHUD:LayoutCooldowns()
+	if not self.frame or not self.cdWidgets then return end
+
+	local visible = {}
+	for _, w in ipairs(self.cdWidgets) do
+		local def = w.def
+		local show = true
+		if def.optional and IsSpellKnown and not IsSpellKnown(def.spellID) then
+			show = false
+		end
+		if show then
+			visible[#visible + 1] = w
+		else
+			w:Hide()
+		end
+	end
+
+	local count = #visible
+	local totalW = count * CD_ICON_SIZE + max(0, count - 1) * CD_GAP
+	local startX = floor((HUD_WIDTH - totalW) / 2)
+	local yPos = -(6 + TOP_ICON_SIZE + 5 + BAR_H_RUNE + 3 + BAR_H_RP + 5)
+
+	for i, w in ipairs(visible) do
+		w:ClearAllPoints()
+		w:SetPoint("TOPLEFT", self.frame, "TOPLEFT", startX + (i - 1) * (CD_ICON_SIZE + CD_GAP), yPos)
+		w:Show()
+	end
+
+	local totalH = 6 + TOP_ICON_SIZE + 5 + BAR_H_RUNE + 3 + BAR_H_RP + 5 + CD_ICON_SIZE + 6
+	self.frame:SetHeight(totalH)
+end
+
+-- Live Updates ------------------------------------------------------
+
+function UHUD:UpdateRunesAndRP(now)
+	if not self.runeBars or not self.rpBar then return end
+
+	for i = 1, 6 do
+		local bar = self.runeBars[i]
+		local start, duration, ready = GetRuneCooldown(i)
+		local rType = GetRuneType(i) or 1
+		local col = RUNE_COLORS[rType] or RUNE_COLORS[1]
+
+		if ready or not start or not duration or duration <= 0 then
+			bar:SetStatusBarColor(col[1], col[2], col[3], 1)
+			bar:SetValue(1)
+			bar.cdText:SetText("")
+		else
+			local rem = (start + duration) - now
+			local frac = max(0, min(1, (now - start) / duration))
+			bar:SetStatusBarColor(col[1] * 0.45, col[2] * 0.45, col[3] * 0.45, 0.9)
+			bar:SetValue(frac)
+			bar.cdText:SetText(rem > 0 and format("%d", ceil(rem)) or "")
+		end
+	end
+
+	local rp = UnitPower("player", RUNIC_POWER) or 0
+	local maxRP = UnitPowerMax("player", RUNIC_POWER) or 100
+	if maxRP <= 0 then maxRP = 100 end
+
+	self.rpBar:SetMinMaxValues(0, maxRP)
+	self.rpBar:SetValue(rp)
+	self.rpBar.text:SetText(tostring(rp))
+
+	local barW = self.rpBar:GetWidth()
+	if barW and barW > 0 then
+		self.rpBar.mark40:ClearAllPoints()
+		self.rpBar.mark40:SetPoint("LEFT", self.rpBar, "LEFT", floor((40 / maxRP) * barW), 0)
+		self.rpBar.mark60:ClearAllPoints()
+		self.rpBar.mark60:SetPoint("LEFT", self.rpBar, "LEFT", floor((60 / maxRP) * barW), 0)
+	end
+
+	if rp >= 60 then
+		self.rpBar:SetStatusBarColor(0.15, 0.85, 1.0)
+	elseif rp >= 40 then
+		self.rpBar:SetStatusBarColor(0.10, 0.65, 0.95)
+	else
+		self.rpBar:SetStatusBarColor(0.08, 0.45, 0.72)
+	end
+end
+
+function UHUD:UpdateTopRow(now)
+	local hasEnemyTarget = UnitExists("target") and UnitCanAttack("player", "target") and not UnitIsDeadOrGhost("target")
+	local pulse = 0.55 + 0.45 * sin(now * 9)
+
+	-- Frost Fever & Blood Plague
+	local diseases = { self.ffIcon, self.bpIcon }
+	for _, icon in ipairs(diseases) do
+		local _, _, expTime = FindTargetOwnDebuff(icon.spellName)
+		local rem = (expTime and expTime > now) and (expTime - now) or 0
+		if rem > 0 then
+			icon.tex:SetDesaturated(false)
+			icon.tex:SetAlpha(1)
+			icon.timer:SetText(FormatTime(rem))
+			if rem < 3 then
+				icon.timer:SetTextColor(1, 0.25, 0.25)
+				icon:SetBackdropBorderColor(1, 0.15 * pulse, 0.15 * pulse, 1)
+			else
+				icon.timer:SetTextColor(1, 1, 1)
+				icon:SetBackdropBorderColor(0, 0, 0, 1)
+			end
+		else
+			icon.tex:SetDesaturated(true)
+			icon.tex:SetAlpha(0.45)
+			icon.timer:SetText("")
+			if hasEnemyTarget then
+				icon:SetBackdropBorderColor(1, 0.2, 0.2, 0.5 + 0.5 * pulse)
+			else
+				icon:SetBackdropBorderColor(0, 0, 0, 1)
+			end
+		end
+	end
+
+	-- Bone Shield (charges + duration + alert if missing!)
+	local bs = self.bsIcon
+	local charges, _, bsExp = FindPlayerBuff(bs.spellName)
+	local bsRem = (bsExp and bsExp > now) and (bsExp - now) or 0
+	if bsRem > 0 then
+		bs.tex:SetDesaturated(false)
+		bs.tex:SetAlpha(1)
+		bs.timer:SetText(FormatTime(bsRem))
+		bs.timer:SetTextColor(0.35, 1.0, 0.45)
+		bs.stack:SetText(charges and charges > 0 and tostring(charges) or "")
+		bs.stack:SetTextColor(1, 0.9, 0.2)
+		bs.sub:SetText("")
+		bs:SetBackdropBorderColor(0.2, 0.85, 0.35, 1)
+	else
+		bs.tex:SetDesaturated(true)
+		bs.tex:SetAlpha(0.5)
+		bs.timer:SetText("!")
+		bs.timer:SetTextColor(1, 0.25, 0.2)
+		bs.stack:SetText("")
+		bs.sub:SetText("MISS")
+		bs.sub:SetTextColor(1, 0.3, 0.2)
+		bs:SetBackdropBorderColor(1, 0.25 + 0.35 * pulse, 0.1, 1)
+	end
+end
+
+function UHUD:UpdateCooldowns(now)
+	local rp = UnitPower("player", RUNIC_POWER) or 0
+	local hpPct = (UnitHealth("player") or 1) / max(1, UnitHealthMax("player") or 1)
+
+	for _, w in ipairs(self.cdWidgets) do
+		if w:IsShown() then
+			local def = w.def
+			local start, duration, hasSource = GetCooldownInfo(def)
+
+			-- Active Gargoyle 30s countdown takes top visual priority
+			if def.isGargoyle and self.gargoyleEnd and self.gargoyleEnd > now then
+				local activeRem = self.gargoyleEnd - now
+				w.tex:SetDesaturated(false)
+				w.tex:SetAlpha(1)
+				w.timer:SetText(FormatTime(activeRem))
+				w.timer:SetTextColor(0.25, 1.0, 0.35)
+				w.sub:SetText("UP")
+				w.sub:SetTextColor(0.25, 1.0, 0.35)
+				w:SetBackdropBorderColor(0.2, 1.0, 0.35, 1)
+			elseif def.buffName then
+				local _, _, bExp = FindPlayerBuff(def.buffName)
+				if bExp and bExp > now then
+					w.tex:SetDesaturated(false)
+					w.tex:SetAlpha(1)
+					w.timer:SetText(FormatTime(bExp - now))
+					w.timer:SetTextColor(0.3, 0.95, 1.0)
+					w.sub:SetText("UP")
+					w.sub:SetTextColor(0.3, 0.95, 1.0)
+					w:SetBackdropBorderColor(0.25, 0.9, 1.0, 1)
+				else
+					w.sub:SetText("")
+					local cdRem = (start and start > 0 and duration and duration > 1.5) and ((start + duration) - now) or 0
+					if cdRem > 0 then
+						w.tex:SetDesaturated(true)
+						w.tex:SetAlpha(0.42)
+						w.timer:SetText(FormatTime(cdRem))
+						w.timer:SetTextColor(1, 0.85, 0.25)
+						w:SetBackdropBorderColor(0, 0, 0, 1)
+					else
+						w.tex:SetDesaturated(false)
+						w.tex:SetAlpha(1)
+						w.timer:SetText("")
+						w:SetBackdropBorderColor(0, 0, 0, 1)
+					end
+				end
+			else
+				w.sub:SetText("")
+				if not hasSource then
+					-- Ghoul pet not summoned
+					w.tex:SetDesaturated(true)
+					w.tex:SetAlpha(0.25)
+					w.timer:SetText("")
+					w:SetBackdropBorderColor(0.2, 0.2, 0.2, 0.8)
+				else
+					local cdRem = (start and start > 0 and duration and duration > 1.5) and ((start + duration) - now) or 0
+					if cdRem > 0 then
+						w.tex:SetDesaturated(true)
+						w.tex:SetAlpha(0.42)
+						w.timer:SetText(FormatTime(cdRem))
+						w.timer:SetTextColor(1, 0.85, 0.25)
+						w:SetBackdropBorderColor(0, 0, 0, 1)
+					else
+						w.tex:SetDesaturated(false)
+						w.tex:SetAlpha(1)
+						w.timer:SetText("")
+						if def.isGargoyle and rp >= 60 then
+							w:SetBackdropBorderColor(0.25, 1.0, 0.35, 1)
+						elseif def.isPact and hpPct < 0.50 and rp >= 40 and UnitExists("pet") then
+							w:SetBackdropBorderColor(1.0, 0.3, 0.3, 1)
+						else
+							w:SetBackdropBorderColor(0, 0, 0, 1)
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+function UHUD:UpdateAlertBar(now)
+	local bar = self.alertBar
+	if not bar then return end
+
+	-- Priority 1: Player is Disarmed or Stunned (PvP survival alert)
+	for i = 1, 40 do
+		local name, _, icon, _, _, duration, expTime = UnitDebuff("player", i)
+		if not name then break end
+		if (DISARM_DEBUFFS[name] or STUN_DEBUFFS[name]) and expTime and expTime > now then
+			local rem = expTime - now
+			local total = (duration and duration > 0) and duration or rem
+			bar:SetMinMaxValues(0, total)
+			bar:SetValue(rem)
+			if DISARM_DEBUFFS[name] then
+				bar:SetStatusBarColor(0.95, 0.45, 0.10, 0.95)
+				bar.text:SetText("DISARMED: " .. name)
+			else
+				bar:SetStatusBarColor(0.90, 0.18, 0.22, 0.95)
+				bar.text:SetText("STUNNED: " .. name)
+			end
+			bar.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+			bar.timeText:SetText(FormatTime(rem))
+			bar:Show()
+			return
+		end
+	end
+
+	-- Priority 2: Target is casting/channeling an interruptible spell
+	if UnitExists("target") and UnitCanAttack("player", "target") then
+		local name, _, _, texture, startTime, endTime, _, _, notInterruptible = UnitCastingInfo("target")
+		local isChannel = false
+		if not name then
+			name, _, _, texture, startTime, endTime, _, notInterruptible = UnitChannelInfo("target")
+			isChannel = (name ~= nil)
+		end
+
+		if name and startTime and endTime and endTime > startTime then
+			local startSec = startTime / 1000
+			local endSec = endTime / 1000
+			local total = max(0.1, endSec - startSec)
+			local rem = max(0, endSec - now)
+			bar:SetMinMaxValues(0, total)
+			bar:SetValue(isChannel and rem or (total - rem))
+			bar.icon:SetTexture(texture or "Interface\\Icons\\INV_Misc_QuestionMark")
+
+			if notInterruptible then
+				bar:SetStatusBarColor(0.45, 0.45, 0.50, 0.9)
+				bar.text:SetText(name .. " (Immune)")
+			else
+				local kickReady, kickName = IsInterruptReady()
+				if kickReady then
+					bar:SetStatusBarColor(0.12, 0.85, 0.95, 0.95)
+					bar.text:SetText("KICK: " .. name .. " [" .. kickName .. "]")
+				else
+					bar:SetStatusBarColor(0.85, 0.65, 0.15, 0.9)
+					bar.text:SetText(name)
+				end
+			end
+			bar.timeText:SetText(format("%.1f", rem))
+			bar:Show()
+			return
+		end
+	end
+
+	bar:Hide()
+end
+
+function UHUD:OnUpdate(elapsed)
+	if not self.active or not self.frame or not self.frame:IsShown() then return end
+	self.elapsed = (self.elapsed or 0) + elapsed
+	if self.elapsed < 0.05 then return end
+	self.elapsed = 0
+
+	local now = GetTime()
+	self:UpdateRunesAndRP(now)
+	self:UpdateTopRow(now)
+	self:UpdateCooldowns(now)
+	self:UpdateAlertBar(now)
+end
+
+function UHUD:OnCombatLogEvent(_, timestamp, subEvent, sourceGUID, sourceName, sourceFlags, destGUID, destName, destFlags, spellId)
+	if subEvent == "SPELL_CAST_SUCCESS" and spellId == GARGOYLE_SPELL_ID and sourceGUID == UnitGUID("player") then
+		self.gargoyleEnd = GetTime() + GARGOYLE_DURATION
+	end
+end
+
+-- Spec Switching Controller -----------------------------------------
+
+function UHUD:UpdateSpecMode(announce)
+	if not self.initialized then return end
+
+	local spec = self:DetectSpec()
+	local prevSpec = self.currentSpec
+	self.currentSpec = spec
+
+	local frostHUD = E.FrostDKHUD
+	if spec == "UNHOLY" then
+		self.active = true
+		self:LayoutCooldowns()
+		if self.frame then self.frame:Show() end
+		if frostHUD then
+			frostHUD.suppressedByUnholy = true
+			if frostHUD.frame then frostHUD.frame:Hide() end
+			if frostHUD.alertFrame then frostHUD.alertFrame:Hide() end
+			if frostHUD.flashFrame then frostHUD.flashFrame:Hide() end
+		end
+		if announce and prevSpec ~= spec then
+			E:Print("|cff33ff66[DK HUD]|r Switched to |cff33ff66Unholy PvP HUD|r.")
+		end
+	else
+		self.active = false
+		if self.frame then self.frame:Hide() end
+		if self.alertBar then self.alertBar:Hide() end
+		if frostHUD then
+			frostHUD.suppressedByUnholy = false
+			if frostHUD.ApplyAll then
+				frostHUD:ApplyAll()
+			end
+		end
+		if announce and prevSpec and prevSpec ~= spec and spec == "FROST" then
+			E:Print("|cff69ccf0[DK HUD]|r Switched to |cff69ccf0Frost HUD|r.")
+		end
+	end
+end
+
+function UHUD:OnTalentChanged()
+	self:UpdateSpecMode(true)
+end
+
+function UHUD:Initialize()
+	if self.initialized then return end
+	self.initialized = true
+
+	local _, classFile = UnitClass("player")
+	if classFile ~= "DEATHKNIGHT" then return end
+
+	self:CreateHUD()
+
+	local driver = CreateFrame("Frame", nil, E.UIParent)
+	driver:SetSize(1, 1)
+	driver:SetScript("OnUpdate", function(_, elapsed)
+		UHUD:OnUpdate(elapsed)
+	end)
+	self.driver = driver
+
+	self:RegisterEvent("PLAYER_ENTERING_WORLD", "OnTalentChanged")
+	self:RegisterEvent("PLAYER_TALENT_UPDATE", "OnTalentChanged")
+	self:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED", "OnTalentChanged")
+	self:RegisterEvent("SPELLS_CHANGED", "OnTalentChanged")
+	self:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED", "OnCombatLogEvent")
+
+	self:UpdateSpecMode(false)
+end
+
+if E.initialized then
+	UHUD:Initialize()
+else
+	E:RegisterModule(UHUD:GetName())
+end

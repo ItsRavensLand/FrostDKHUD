@@ -1221,7 +1221,7 @@ function HUD:EvaluateRotation(force)
 	if not self.alertFrame or not self.db then return end
 
 	local general = self.db.general
-	if not general.enabled then
+	if not general.enabled or self.suppressedByUnholy then
 		self.alertKey = nil
 		if self.alertFrame:IsShown() then
 			self.alertFrame:Hide()
@@ -1519,7 +1519,7 @@ end
 function HUD:ApplyAll()
 	self.db = self:GetDB()
 
-	if not self.db.general.enabled then
+	if not self.db.general.enabled or self.suppressedByUnholy then
 		if self.frame then self.frame:Hide() end
 		if self.alertFrame then self.alertFrame:Hide() end
 		if self.flashFrame then
@@ -1563,7 +1563,7 @@ function HUD:TriggerFlash(color)
 end
 
 function HUD:OnUpdate(elapsed)
-	if not self.initialized then return end
+	if not self.initialized or self.suppressedByUnholy then return end
 
 	self.db = self:GetDB()
 	if not self.db.general.enabled then return end
@@ -2555,7 +2555,18 @@ function HUD:BuildOptions()
 	self:RebuildCustomOptions()
 end
 
-local function OpenOptions()
+local function OpenOptions(msg)
+	local arg = string.lower((tostring(msg or ""):gsub("^%s+", ""):gsub("%s+$", "")))
+	if arg == "unholy" or arg == "frost" or arg == "auto" then
+		local uh = E.UnholyDKHUD
+		if uh then
+			uh.specOverride = (arg == "auto") and nil or string.upper(arg)
+			uh:UpdateSpecMode(true)
+			E:Print("|cff69ccf0[DK HUD]|r Mode set to: |cffffff00" .. arg .. "|r")
+		end
+		return
+	end
+
 	if InCombatLockdown() then
 		E:Print("FrostDKHUD: options cannot be opened in combat.")
 		return

@@ -1,9 +1,10 @@
 ## Interface: 30300
 ## Title: FrostDKHUD
-## Notes: Frost Death Knight next-action rotation alert, HUD icons and disease tracking for ElvUI 6.09.
+## Notes: Frost & Unholy Death Knight HUD (auto-detects spec) for ElvUI 6.09 on WotLK 3.3.5a.
 ## Author: Pathfinder
-## Version: 3.1.0
+## Version: 4.0.0
 ## RequiredDeps: ElvUI
 ## X-Category: Class
 
 FrostDKHUD.lua
+UnholyHUD.lua
