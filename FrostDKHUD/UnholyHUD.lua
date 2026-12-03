@@ -1486,6 +1486,41 @@ end
 
 -- Spec Switching Controller -----------------------------------------
 
+function UHUD:SyncElvPlayerFrame()
+	if InCombatLockdown() then
+		self.pendingPlayerFrameSync = true
+		return
+	end
+	self.pendingPlayerFrameSync = false
+
+	local playerFrame = _G.ElvUF_Player
+	if not playerFrame then return end
+
+	local hideWanted = self.active and (self.hideElvPlayer ~= false)
+	if hideWanted then
+		self.elvPlayerHidden = true
+		if playerFrame.Disable then
+			playerFrame:Disable()
+		else
+			if UnregisterUnitWatch then UnregisterUnitWatch(playerFrame) end
+			playerFrame:Hide()
+		end
+	elseif self.elvPlayerHidden then
+		self.elvPlayerHidden = false
+		local UF = E.GetModule and E:GetModule("UnitFrames", true)
+		local shouldEnable = not (UF and UF.db and UF.db.units and UF.db.units.player and UF.db.units.player.enable == false)
+		if shouldEnable then
+			if playerFrame.Enable then
+				playerFrame:Enable()
+				if playerFrame.Update then playerFrame:Update() end
+			else
+				if RegisterUnitWatch then RegisterUnitWatch(playerFrame) end
+				playerFrame:Show()
+			end
+		end
+	end
+end
+
 function UHUD:UpdateSpecMode(announce)
 	if not self.initialized then return end
 
@@ -1525,6 +1560,8 @@ function UHUD:UpdateSpecMode(announce)
 			E:Print("|cff69ccf0[DK HUD]|r Switched to |cff69ccf0Frost HUD|r.")
 		end
 	end
+
+	self:SyncElvPlayerFrame()
 end
 
 function UHUD:OnTalentChanged()
@@ -1538,7 +1575,18 @@ function UHUD:Initialize()
 	local _, classFile = UnitClass("player")
 	if classFile ~= "DEATHKNIGHT" then return end
 
+	self.hideElvPlayer = true
 	self:CreateHUD()
+
+	local UF = E.GetModule and E:GetModule("UnitFrames", true)
+	if UF and UF.CreateAndUpdateUF and not self.elvUFHooked then
+		self.elvUFHooked = true
+		hooksecurefunc(UF, "CreateAndUpdateUF", function(_, unit)
+			if unit == "player" and UHUD.active and UHUD.hideElvPlayer ~= false then
+				UHUD:SyncElvPlayerFrame()
+			end
+		end)
+	end
 
 	local driver = CreateFrame("Frame", nil, E.UIParent)
 	driver:SetSize(1, 1)
@@ -1552,6 +1600,10 @@ function UHUD:Initialize()
 			UHUD:OnPetSpellEvent(event, ...)
 		elseif event == "UNIT_SPELLCAST_START" or event == "UNIT_SPELLCAST_CHANNEL_START" then
 			UHUD:OnTargetSpellCast(event, ...)
+		elseif event == "PLAYER_REGEN_ENABLED" then
+			if UHUD.pendingPlayerFrameSync then
+				UHUD:SyncElvPlayerFrame()
+			end
 		else
 			UHUD:OnTalentChanged()
 		end
@@ -1560,6 +1612,7 @@ function UHUD:Initialize()
 	driver:RegisterEvent("PLAYER_TALENT_UPDATE")
 	driver:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
 	driver:RegisterEvent("SPELLS_CHANGED")
+	driver:RegisterEvent("PLAYER_REGEN_ENABLED")
 	driver:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
 	driver:RegisterEvent("UNIT_SPELLCAST_START")
 	driver:RegisterEvent("UNIT_SPELLCAST_CHANNEL_START")

@@ -2596,8 +2596,26 @@ function HUD:BuildOptions()
 					end
 				end,
 			},
-			debugToggle = {
+			hideElvPlayer = {
 				order = 5,
+				type = "toggle",
+				name = "Hide ElvUI Player Frame",
+				desc = "Automatically hide ElvUI's Player unitframe while the Unholy PvP HUD is active (restored when switching back to Frost).",
+				get = function()
+					return not E.UnholyDKHUD or E.UnholyDKHUD.hideElvPlayer ~= false
+				end,
+				set = function(_, val)
+					local uh = E.UnholyDKHUD
+					if uh then
+						uh.hideElvPlayer = val and true or false
+						if uh.SyncElvPlayerFrame then
+							uh:SyncElvPlayerFrame()
+						end
+					end
+				end,
+			},
+			debugToggle = {
+				order = 6,
 				type = "toggle",
 				name = "Debug Chat Logs",
 				desc = "Print target cast and Ghoul Gnaw events to chat for troubleshooting.",
