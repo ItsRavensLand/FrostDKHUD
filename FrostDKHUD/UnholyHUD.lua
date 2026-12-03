@@ -560,7 +560,15 @@ function UHUD:CreateHUD()
 			local actionType, id, subType = GetActionInfo(slot)
 			local name
 			if actionType == "spell" and id then
-				name = (GetSpellName and subType and GetSpellName(id, subType)) or GetSpellInfo(id)
+				if GetSpellName and subType and subType ~= "" then
+					local ok, sName = pcall(GetSpellName, id, subType)
+					if ok and sName then
+						name = sName
+					end
+				end
+				if not name then
+					name = GetSpellInfo(id)
+				end
 			elseif actionType == "macro" and id and GetMacroSpell then
 				name = GetMacroSpell(id)
 			end
