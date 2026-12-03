@@ -1079,14 +1079,55 @@ function UHUD:OnTargetSpellCast(_, unit)
 end
 
 function UHUD:OnPetSpellEvent(event, unit, spellName)
-	if unit ~= "pet" or not self.active then return end
+	if not self.active then return end
+	local now = GetTime()
+
+	if unit == "player" then
+		if event ~= "UNIT_SPELLCAST_SUCCEEDED" then return end
+		if self.debug then
+			E:Print("|cffffcc00[UHUD Debug]|r PlayerSpell: " .. tostring(spellName))
+		end
+
+		local gargName, _, gTex = GetSpellInfo(GARGOYLE_SPELL_ID)
+		if spellName == gargName or spellName == "Summon Gargoyle" then
+			self.gargoyleEnd = now + GARGOYLE_DURATION
+			if not self.lastGargPopup or (now - self.lastGargPopup) > 0.5 then
+				self.lastGargPopup = now
+				self:ShowCenterPopup(gTex or "Interface\\Icons\\Ability_Hunter_Pet_Bat", "GARGOYLE OUT!", "30s burst active", 0.25, 1.0, 0.35)
+				PlaySound("ReadyCheck")
+			end
+			return
+		end
+
+		local chainsName, _, cTex = GetSpellInfo(CHAINS_OF_ICE_ID)
+		if spellName == chainsName or spellName == "Chains of Ice" then
+			if not self.lastChainsPopup or (now - self.lastChainsPopup) > 0.4 then
+				self.lastChainsPopup = now
+				local targetName = UnitName("target") or "Target"
+				self:ShowCenterPopup(cTex or "Interface\\Icons\\Spell_Frost_ChainsOfIce", "CHAINS OF ICE!", "Slowed: " .. targetName, 0.25, 0.85, 1.0)
+			end
+			return
+		end
+
+		local plagueName, _, pTex = GetSpellInfo(PLAGUE_STRIKE_ID)
+		if spellName == plagueName or spellName == "Plague Strike" then
+			if not self.lastPlaguePopup or (now - self.lastPlaguePopup) > 0.4 then
+				self.lastPlaguePopup = now
+				local targetName = UnitName("target") or "Target"
+				self:ShowCenterPopup(pTex or "Interface\\Icons\\Spell_DeathKnight_EmpowerRuneBlade", "PLAGUED!", "Blood Plague -> " .. targetName, 0.55, 1.0, 0.35)
+			end
+			return
+		end
+		return
+	end
+
+	if unit ~= "pet" then return end
 	local gnawName = GetSpellInfo(GNAW_ID) or "Gnaw"
 	if self.debug then
 		E:Print("|cffffcc00[UHUD Debug]|r PetSpell: " .. tostring(event) .. " spell=" .. tostring(spellName))
 	end
 	if spellName ~= gnawName and spellName ~= "Gnaw" then return end
 
-	local now = GetTime()
 	if event == "UNIT_SPELLCAST_SUCCEEDED" then
 		self.gnawWasOnCD = true
 		if not self.lastGnawFeedback or (now - self.lastGnawFeedback) > 0.5 then
@@ -1114,7 +1155,8 @@ function UHUD:OnCombatLogEvent(_, timestamp, subEvent, sourceGUID, sourceName, s
 	-- 1. Summon Gargoyle
 	if isPlayer and (spellId == GARGOYLE_SPELL_ID or spellName == "Summon Gargoyle") and subEvent == "SPELL_CAST_SUCCESS" then
 		self.gargoyleEnd = now + GARGOYLE_DURATION
-		if self.active then
+		if self.active and (not self.lastGargPopup or (now - self.lastGargPopup) > 0.5) then
+			self.lastGargPopup = now
 			local _, _, gTex = GetSpellInfo(GARGOYLE_SPELL_ID)
 			self:ShowCenterPopup(gTex or "Interface\\Icons\\Ability_Hunter_Pet_Bat", "GARGOYLE OUT!", "30s burst active", 0.25, 1.0, 0.35)
 			PlaySound("ReadyCheck")
