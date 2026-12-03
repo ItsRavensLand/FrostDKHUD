@@ -2544,6 +2544,75 @@ function HUD:BuildOptions()
 		}
 	end
 
+	options.args.unholy = {
+		order = 6,
+		type = "group",
+		name = "|cff33ff66Unholy PvP HUD|r",
+		args = {
+			header = {
+				order = 1,
+				type = "header",
+				name = "Unholy Death Knight PvP HUD",
+			},
+			specMode = {
+				order = 2,
+				type = "select",
+				name = "Spec Mode",
+				desc = "Auto-detects Frost vs Unholy spec by learned spells/talents, or force a mode manually.",
+				values = { AUTO = "Auto-Detect", FROST = "Force Frost HUD", UNHOLY = "Force Unholy PvP HUD" },
+				get = function()
+					local uh = E.UnholyDKHUD
+					return (uh and uh.specOverride) or "AUTO"
+				end,
+				set = function(_, val)
+					local uh = E.UnholyDKHUD
+					if uh then
+						uh.specOverride = (val == "AUTO") and nil or val
+						uh:UpdateSpecMode(true)
+					end
+				end,
+			},
+			testFlash = {
+				order = 3,
+				type = "execute",
+				name = "Test Cast Screen Blink",
+				desc = "Preview the cyan fullscreen blink when an enemy target starts an interruptible cast.",
+				func = function()
+					local uh = E.UnholyDKHUD
+					if uh and uh.TriggerFlash then
+						uh:TriggerFlash(0.12, 0.85, 1.0)
+					end
+				end,
+			},
+			testGnaw = {
+				order = 4,
+				type = "execute",
+				name = "Test Ghoul Gnaw Popup",
+				desc = "Preview the center-screen animated Ghoul Gnaw stun popup.",
+				func = function()
+					local uh = E.UnholyDKHUD
+					if uh and uh.ShowGnawPopup then
+						uh:ShowGnawPopup("GNAW LANDED!", "Stunned: TestTarget", 0.20, 1.0, 0.35)
+					end
+				end,
+			},
+			debugToggle = {
+				order = 5,
+				type = "toggle",
+				name = "Debug Chat Logs",
+				desc = "Print target cast and Ghoul Gnaw events to chat for troubleshooting.",
+				get = function()
+					return E.UnholyDKHUD and E.UnholyDKHUD.debug == true
+				end,
+				set = function(_, val)
+					if E.UnholyDKHUD then
+						E.UnholyDKHUD.debug = val
+					end
+				end,
+			},
+		},
+	}
+
 	self.options = options
 	E.Options.args.FrostDKHUD = options
 
@@ -2557,7 +2626,15 @@ end
 
 local function OpenOptions(msg)
 	local arg = string.lower((tostring(msg or ""):gsub("^%s+", ""):gsub("%s+$", "")))
-	if arg == "gnaw" then
+	if arg == "test" then
+		local uh = E.UnholyDKHUD
+		if uh then
+			if uh.TriggerFlash then uh:TriggerFlash(0.12, 0.85, 1.0) end
+			if uh.ShowGnawPopup then uh:ShowGnawPopup("GNAW LANDED!", "Stunned: TestTarget", 0.20, 1.0, 0.35) end
+			E:Print("|cff69ccf0[DK HUD]|r Test fired: cyan screen blink + Gnaw popup (active=" .. tostring(uh.active) .. ", spec=" .. tostring(uh.currentSpec) .. ")")
+		end
+		return
+	elseif arg == "gnaw" then
 		local uh = E.UnholyDKHUD
 		if uh and uh.ShowGnawPopup then
 			uh:ShowGnawPopup("GNAW LANDED!", "Stunned: TestTarget", 0.20, 1.0, 0.35)
