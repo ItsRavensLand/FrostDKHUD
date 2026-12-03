@@ -2563,6 +2563,20 @@ local function OpenOptions(msg)
 			uh:ShowGnawPopup("GNAW LANDED!", "Stunned: TestTarget", 0.20, 1.0, 0.35)
 		end
 		return
+	elseif arg == "flash" then
+		local uh = E.UnholyDKHUD
+		if uh and uh.TriggerFlash then
+			uh:TriggerFlash(0.12, 0.85, 1.0)
+			E:Print("|cff69ccf0[DK HUD]|r Test screen blink fired (active=" .. tostring(uh.active) .. ", spec=" .. tostring(uh.currentSpec) .. ")")
+		end
+		return
+	elseif arg == "debug" then
+		local uh = E.UnholyDKHUD
+		if uh then
+			uh.debug = not uh.debug
+			E:Print("|cff69ccf0[DK HUD]|r Unholy debug: " .. (uh.debug and "|cff33ff55ON|r" or "|cffff4444OFF|r") .. " (active=" .. tostring(uh.active) .. ", spec=" .. tostring(uh.currentSpec) .. ")")
+		end
+		return
 	end
 
 	if arg == "unholy" or arg == "frost" or arg == "auto" then

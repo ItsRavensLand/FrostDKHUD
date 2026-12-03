@@ -1040,12 +1040,19 @@ function UHUD:OnUpdate(elapsed)
 end
 
 function UHUD:OnTargetSpellCast(_, unit)
-	if not self.active or unit ~= "target" then return end
+	if unit ~= "target" then return end
+	if self.debug then
+		E:Print("|cffffcc00[UHUD Debug]|r TargetCast event: active=" .. tostring(self.active) .. ", canAttack=" .. tostring(UnitCanAttack("player", "target")))
+	end
+	if not self.active then return end
 	if not UnitExists("target") or not UnitCanAttack("player", "target") then return end
 
 	local name, _, _, _, startTime, endTime, _, _, notInterruptible = UnitCastingInfo("target")
 	if not name then
 		name, _, _, _, startTime, endTime, _, notInterruptible = UnitChannelInfo("target")
+	end
+	if self.debug then
+		E:Print("|cffffcc00[UHUD Debug]|r Casting: name=" .. tostring(name) .. ", notInt=" .. tostring(notInterruptible))
 	end
 	if not name or notInterruptible then return end
 
@@ -1058,6 +1065,35 @@ function UHUD:OnTargetSpellCast(_, unit)
 		else
 			self:TriggerFlash(1.0, 0.65, 0.15) -- Warm amber blink: kick on CD
 		end
+	end
+end
+
+function UHUD:OnPetSpellEvent(event, unit, spellName)
+	if unit ~= "pet" or not self.active then return end
+	local gnawName = GetSpellInfo(GNAW_ID) or "Gnaw"
+	if self.debug then
+		E:Print("|cffffcc00[UHUD Debug]|r PetSpell: " .. tostring(event) .. " spell=" .. tostring(spellName))
+	end
+	if spellName ~= gnawName and spellName ~= "Gnaw" then return end
+
+	local now = GetTime()
+	if event == "UNIT_SPELLCAST_SUCCEEDED" then
+		self.gnawWasOnCD = true
+		if not self.lastGnawFeedback or (now - self.lastGnawFeedback) > 0.5 then
+			self.lastGnawFeedback = now
+			self:ShowGnawPopup("GNAW LANDED!", "Ghoul stunned target", 0.20, 1.0, 0.35)
+			PlaySound("ReadyCheck")
+		end
+	elseif event == "UNIT_SPELLCAST_FAILED" then
+		local start, duration = GetCooldownInfo({ isPet = true, spellName = gnawName, name = "Gnaw" })
+		if start and start > 0 and duration and duration > 1.5 then
+			local rem = (start + duration) - now
+			if rem > 0.2 then
+				self:ShowGnawPopup("GNAW ON CD (" .. FormatTime(rem) .. "s)", "Wait for cooldown", 1.0, 0.55, 0.15)
+				return
+			end
+		end
+		self:ShowGnawPopup("GNAW FAILED!", "Out of range / energy / CC", 1.0, 0.25, 0.25)
 	end
 end
 
@@ -1169,6 +1205,8 @@ function UHUD:Initialize()
 	self:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED", "OnCombatLogEvent")
 	self:RegisterEvent("UNIT_SPELLCAST_START", "OnTargetSpellCast")
 	self:RegisterEvent("UNIT_SPELLCAST_CHANNEL_START", "OnTargetSpellCast")
+	self:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED", "OnPetSpellEvent")
+	self:RegisterEvent("UNIT_SPELLCAST_FAILED", "OnPetSpellEvent")
 
 	self:UpdateSpecMode(false)
 end
