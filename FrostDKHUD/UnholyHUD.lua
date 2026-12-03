@@ -66,11 +66,23 @@ local COOLDOWNS = {
 }
 
 local HUD_WIDTH = 286
+local BAR_H_HP = 22
+local BAR_H_PET = 6
 local BAR_H_RUNE = 10
 local BAR_H_RP = 16
 local TOP_ICON_SIZE = 34
 local CD_ICON_SIZE = 28
 local CD_GAP = 4
+
+local function FormatHP(n)
+	n = tonumber(n) or 0
+	if n >= 10000 then
+		return format("%.1fk", n / 1000)
+	elseif n >= 1000 then
+		return format("%.2fk", n / 1000)
+	end
+	return tostring(floor(n))
+end
 
 -- Helpers -----------------------------------------------------------
 
@@ -109,6 +121,17 @@ local function FindPlayerBuff(spellName)
 		end
 	end
 	return nil
+end
+
+local function GetPresenceTag()
+	if FindPlayerBuff("Unholy Presence") then
+		return "|cff33ff66[UH]|r"
+	elseif FindPlayerBuff("Frost Presence") then
+		return "|cff33ccff[FR]|r"
+	elseif FindPlayerBuff("Blood Presence") then
+		return "|cffff4455[BL]|r"
+	end
+	return ""
 end
 
 local function FindTargetOwnDebuff(spellName)
@@ -315,13 +338,66 @@ function UHUD:CreateHUD()
 	AttachSimpleTooltip(self.bpIcon, self.bpIcon.spellName, "Target Blood Plague timer (<3s or missing highlights red)")
 	AttachSimpleTooltip(self.bsIcon, self.bsIcon.spellName, "Bone Shield charges & duration (alerts when missing)")
 
-	-- Middle Row 1: 6 Individual Rune Bars
-	self.runeBars = {}
+	-- Middle Row 0: Full Clickable Player Health Bar (Left-click: target self, Right-click: player menu)
 	local runeGap = 3
 	local runeTotalW = HUD_WIDTH - 12
 	local runeW = floor((runeTotalW - runeGap * 5) / 6)
-	local runeStartX = floor((HUD_WIDTH - (runeW * 6 + runeGap * 5)) / 2)
-	local runeY = -(6 + TOP_ICON_SIZE + 5)
+	local barFullW = runeW * 6 + runeGap * 5
+	local runeStartX = floor((HUD_WIDTH - barFullW) / 2)
+	local hpY = -(6 + TOP_ICON_SIZE + 5)
+
+	local hpBtn = CreateFrame("Button", "UnholyDKHUDPlayerButton", f, "SecureUnitButtonTemplate")
+	hpBtn:SetSize(barFullW, BAR_H_HP)
+	hpBtn:SetPoint("TOPLEFT", f, "TOPLEFT", runeStartX, hpY)
+	hpBtn:SetAttribute("unit", "player")
+	hpBtn:SetAttribute("type1", "target")
+	hpBtn:SetAttribute("type2", "menu")
+	hpBtn:RegisterForClicks("AnyUp")
+	hpBtn.menu = function()
+		ToggleDropDownMenu(1, nil, PlayerFrameDropDown, hpBtn, 0, 0)
+	end
+	ApplyBox(hpBtn, "Default")
+
+	local hpBar = CreateFrame("StatusBar", nil, hpBtn)
+	hpBar:SetPoint("TOPLEFT", hpBtn, "TOPLEFT", 1, -1)
+	hpBar:SetPoint("BOTTOMRIGHT", hpBtn, "BOTTOMRIGHT", -1, 1)
+	hpBar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+	hpBar:SetStatusBarColor(0.77, 0.12, 0.23)
+	hpBar:SetMinMaxValues(0, 1)
+	hpBar:SetValue(1)
+
+	local hpName = hpBar:CreateFontString(nil, "OVERLAY")
+	hpName:SetFont(font, 11, "OUTLINE")
+	hpName:SetPoint("LEFT", hpBar, "LEFT", 5, 0)
+	hpName:SetJustifyH("LEFT")
+	hpName:SetTextColor(0.95, 0.95, 0.98)
+	hpBar.nameText = hpName
+
+	local hpVal = hpBar:CreateFontString(nil, "OVERLAY")
+	hpVal:SetFont(font, 11, "OUTLINE")
+	hpVal:SetPoint("RIGHT", hpBar, "RIGHT", -5, 0)
+	hpVal:SetJustifyH("RIGHT")
+	hpVal:SetTextColor(1, 1, 1)
+	hpBar.valText = hpVal
+
+	self.hpBtn = hpBtn
+	self.hpBar = hpBar
+
+	-- Mini Ghoul Pet Health Bar right under Player HP
+	local petY = hpY - BAR_H_HP - 2
+	local petBar = CreateFrame("StatusBar", nil, f)
+	petBar:SetSize(barFullW, BAR_H_PET)
+	petBar:SetPoint("TOPLEFT", f, "TOPLEFT", runeStartX, petY)
+	petBar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+	petBar:SetStatusBarColor(0.22, 0.82, 0.32)
+	petBar:SetMinMaxValues(0, 1)
+	petBar:SetValue(0)
+	ApplyBox(petBar, "Default")
+	self.petBar = petBar
+
+	-- Middle Row 1: 6 Individual Rune Bars
+	self.runeBars = {}
+	local runeY = petY - BAR_H_PET - 3
 
 	for i = 1, 6 do
 		local bar = CreateFrame("StatusBar", nil, f)
@@ -341,7 +417,7 @@ function UHUD:CreateHUD()
 
 	-- Middle Row 2: Runic Power Bar with 40 RP (DC/Pact) & 60 RP (Gargoyle) markers
 	local rpBar = CreateFrame("StatusBar", nil, f)
-	rpBar:SetSize(runeW * 6 + runeGap * 5, BAR_H_RP)
+	rpBar:SetSize(barFullW, BAR_H_RP)
 	rpBar:SetPoint("TOPLEFT", f, "TOPLEFT", runeStartX, runeY - BAR_H_RUNE - 3)
 	rpBar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
 	rpBar:SetStatusBarColor(0.08, 0.65, 0.95)
@@ -417,7 +493,7 @@ function UHUD:LayoutCooldowns()
 	local count = #visible
 	local totalW = count * CD_ICON_SIZE + max(0, count - 1) * CD_GAP
 	local startX = floor((HUD_WIDTH - totalW) / 2)
-	local yPos = -(6 + TOP_ICON_SIZE + 5 + BAR_H_RUNE + 3 + BAR_H_RP + 5)
+	local yPos = -(6 + TOP_ICON_SIZE + 5 + BAR_H_HP + 2 + BAR_H_PET + 3 + BAR_H_RUNE + 3 + BAR_H_RP + 5)
 
 	for i, w in ipairs(visible) do
 		w:ClearAllPoints()
@@ -425,11 +501,58 @@ function UHUD:LayoutCooldowns()
 		w:Show()
 	end
 
-	local totalH = 6 + TOP_ICON_SIZE + 5 + BAR_H_RUNE + 3 + BAR_H_RP + 5 + CD_ICON_SIZE + 6
+	local totalH = 6 + TOP_ICON_SIZE + 5 + BAR_H_HP + 2 + BAR_H_PET + 3 + BAR_H_RUNE + 3 + BAR_H_RP + 5 + CD_ICON_SIZE + 6
 	self.frame:SetHeight(totalH)
 end
 
 -- Live Updates ------------------------------------------------------
+
+function UHUD:UpdateHealthAndPet(now)
+	if self.hpBar then
+		local hp = UnitHealth("player") or 0
+		local maxHp = max(1, UnitHealthMax("player") or 1)
+		local pct = floor((hp / maxHp) * 100 + 0.5)
+
+		self.hpBar:SetMinMaxValues(0, maxHp)
+		self.hpBar:SetValue(hp)
+
+		local combatTag = InCombatLockdown() and "|cffff3333*|r " or ""
+		local pres = GetPresenceTag()
+		local pName = UnitName("player") or "Player"
+		self.hpBar.nameText:SetText(combatTag .. pName .. (pres ~= "" and (" " .. pres) or ""))
+		self.hpBar.valText:SetText(FormatHP(hp) .. " (" .. pct .. "%)")
+
+		if pct <= 30 then
+			local pulse = 0.65 + 0.35 * sin(now * 10)
+			self.hpBar:SetStatusBarColor(0.95, 0.14 * pulse, 0.16 * pulse)
+			self.hpBtn:SetBackdropBorderColor(1, 0.2, 0.2, 1)
+		elseif pct <= 55 then
+			self.hpBar:SetStatusBarColor(0.88, 0.48, 0.12)
+			self.hpBtn:SetBackdropBorderColor(0, 0, 0, 1)
+		else
+			self.hpBar:SetStatusBarColor(0.77, 0.12, 0.23) -- DK class crimson
+			self.hpBtn:SetBackdropBorderColor(0, 0, 0, 1)
+		end
+	end
+
+	if self.petBar then
+		if UnitExists("pet") and not UnitIsDead("pet") then
+			local php = UnitHealth("pet") or 0
+			local pmax = max(1, UnitHealthMax("pet") or 1)
+			local ppct = php / pmax
+			self.petBar:SetMinMaxValues(0, pmax)
+			self.petBar:SetValue(php)
+			if ppct < 0.35 then
+				self.petBar:SetStatusBarColor(0.95, 0.25, 0.20)
+			else
+				self.petBar:SetStatusBarColor(0.22, 0.84, 0.32)
+			end
+		else
+			self.petBar:SetMinMaxValues(0, 1)
+			self.petBar:SetValue(0)
+		end
+	end
+end
 
 function UHUD:UpdateRunesAndRP(now)
 	if not self.runeBars or not self.rpBar then return end
@@ -688,6 +811,7 @@ function UHUD:OnUpdate(elapsed)
 	self.elapsed = 0
 
 	local now = GetTime()
+	self:UpdateHealthAndPet(now)
 	self:UpdateRunesAndRP(now)
 	self:UpdateTopRow(now)
 	self:UpdateCooldowns(now)
