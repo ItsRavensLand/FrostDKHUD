@@ -65,14 +65,15 @@ local COOLDOWNS = {
 	{ key = "mindFreeze",  spellID = 47528, name = "Mind Freeze" },
 }
 
-local HUD_WIDTH = 286
-local BAR_H_HP = 22
-local BAR_H_PET = 6
-local BAR_H_RUNE = 10
-local BAR_H_RP = 16
-local TOP_ICON_SIZE = 34
-local CD_ICON_SIZE = 28
+local HUD_WIDTH = 340
+local BAR_H_HP = 24
+local BAR_H_PET = 7
+local BAR_H_RUNE = 12
+local BAR_H_RP = 18
+local TOP_ICON_SIZE = 44
+local CD_ICON_SIZE = 34
 local CD_GAP = 4
+local DISEASE_WARN_SEC = 3.5
 
 local function FormatHP(n)
 	n = tonumber(n) or 0
@@ -303,7 +304,7 @@ function UHUD:CreateHUD()
 	self.alertBar = alertBar
 
 	-- Top Row: Frost Fever, Blood Plague, Bone Shield (centered cleanly)
-	local topRowW = TOP_ICON_SIZE * 3 + 12
+	local topRowW = TOP_ICON_SIZE * 3 + 16
 	local topStartX = floor((HUD_WIDTH - topRowW) / 2)
 
 	local ffName, _, ffIcon = GetSpellInfo(FROST_FEVER_ID)
@@ -312,16 +313,19 @@ function UHUD:CreateHUD()
 
 	self.ffIcon = CreateIconButton(f, TOP_ICON_SIZE, font)
 	self.ffIcon:SetPoint("TOPLEFT", f, "TOPLEFT", topStartX, -6)
+	self.ffIcon.baseX = topStartX
 	self.ffIcon.tex:SetTexture(ffIcon or "Interface\\Icons\\Spell_DeathKnight_FrostFever")
 	self.ffIcon.spellName = ffName or "Frost Fever"
 
 	self.bpIcon = CreateIconButton(f, TOP_ICON_SIZE, font)
-	self.bpIcon:SetPoint("LEFT", self.ffIcon, "RIGHT", 6, 0)
+	self.bpIcon:SetPoint("TOPLEFT", f, "TOPLEFT", topStartX + TOP_ICON_SIZE + 8, -6)
+	self.bpIcon.baseX = topStartX + TOP_ICON_SIZE + 8
 	self.bpIcon.tex:SetTexture(bpIcon or "Interface\\Icons\\Spell_DeathKnight_BloodPlague")
 	self.bpIcon.spellName = bpName or "Blood Plague"
 
 	self.bsIcon = CreateIconButton(f, TOP_ICON_SIZE, font)
-	self.bsIcon:SetPoint("LEFT", self.bpIcon, "RIGHT", 6, 0)
+	self.bsIcon:SetPoint("TOPLEFT", f, "TOPLEFT", topStartX + (TOP_ICON_SIZE + 8) * 2, -6)
+	self.bsIcon.baseX = topStartX + (TOP_ICON_SIZE + 8) * 2
 	self.bsIcon.tex:SetTexture(bsIcon or "Interface\\Icons\\INV_Chest_Leather_13")
 	self.bsIcon.spellName = bsName or "Bone Shield"
 
@@ -605,31 +609,64 @@ function UHUD:UpdateTopRow(now)
 	local hasEnemyTarget = UnitExists("target") and UnitCanAttack("player", "target") and not UnitIsDeadOrGhost("target")
 	local pulse = 0.55 + 0.45 * sin(now * 9)
 
-	-- Frost Fever & Blood Plague
+	-- Frost Fever & Blood Plague (with < 3.5s wobble + sound + alert strip warning!)
+	local targetGUID = hasEnemyTarget and UnitGUID("target") or nil
+	self.expiringDiseaseName = nil
+	self.expiringDiseaseRem = nil
+	self.expiringDiseaseIcon = nil
+
 	local diseases = { self.ffIcon, self.bpIcon }
 	for _, icon in ipairs(diseases) do
 		local _, _, expTime = FindTargetOwnDebuff(icon.spellName)
 		local rem = (expTime and expTime > now) and (expTime - now) or 0
+		local shakeX = 0
+
 		if rem > 0 then
 			icon.tex:SetDesaturated(false)
 			icon.tex:SetAlpha(1)
 			icon.timer:SetText(FormatTime(rem))
-			if rem < 3 then
-				icon.timer:SetTextColor(1, 0.25, 0.25)
+			if rem < DISEASE_WARN_SEC then
+				shakeX = sin(now * 28) * 2.5
+				icon.timer:SetTextColor(1, 0.22, 0.22)
+				icon.sub:SetText("LOW!")
+				icon.sub:SetTextColor(1, 0.85, 0.15)
 				icon:SetBackdropBorderColor(1, 0.15 * pulse, 0.15 * pulse, 1)
+
+				if not self.expiringDiseaseRem or rem < self.expiringDiseaseRem then
+					self.expiringDiseaseName = icon.spellName
+					self.expiringDiseaseRem = rem
+					self.expiringDiseaseIcon = icon.tex:GetTexture()
+				end
+
+				-- Play sound once per expiration window per target+disease
+				local warnKey = tostring(targetGUID or "") .. ":" .. icon.spellName
+				if hasEnemyTarget and icon.lastWarnKey ~= warnKey then
+					icon.lastWarnKey = warnKey
+					PlaySound("RaidWarning")
+				end
 			else
+				icon.lastWarnKey = nil
+				icon.sub:SetText("")
 				icon.timer:SetTextColor(1, 1, 1)
 				icon:SetBackdropBorderColor(0, 0, 0, 1)
 			end
 		else
+			icon.lastWarnKey = nil
 			icon.tex:SetDesaturated(true)
 			icon.tex:SetAlpha(0.45)
 			icon.timer:SetText("")
+			icon.sub:SetText(hasEnemyTarget and "MISS" or "")
+			icon.sub:SetTextColor(1, 0.3, 0.2)
 			if hasEnemyTarget then
 				icon:SetBackdropBorderColor(1, 0.2, 0.2, 0.5 + 0.5 * pulse)
 			else
 				icon:SetBackdropBorderColor(0, 0, 0, 1)
 			end
+		end
+
+		if icon.baseX then
+			icon:ClearAllPoints()
+			icon:SetPoint("TOPLEFT", self.frame, "TOPLEFT", icon.baseX + shakeX, -6)
 		end
 	end
 
@@ -799,6 +836,18 @@ function UHUD:UpdateAlertBar(now)
 			bar:Show()
 			return
 		end
+	end
+
+	-- Priority 3: Frost Fever or Blood Plague about to expire (< 3.5s)
+	if self.expiringDiseaseName and self.expiringDiseaseRem then
+		bar:SetMinMaxValues(0, DISEASE_WARN_SEC)
+		bar:SetValue(self.expiringDiseaseRem)
+		bar:SetStatusBarColor(0.95, 0.22, 0.18, 0.95)
+		bar.icon:SetTexture(self.expiringDiseaseIcon or "Interface\\Icons\\Spell_DeathKnight_FrostFever")
+		bar.text:SetText("REFRESH: " .. self.expiringDiseaseName .. "!")
+		bar.timeText:SetText(format("%.1fs", self.expiringDiseaseRem))
+		bar:Show()
+		return
 	end
 
 	bar:Hide()
