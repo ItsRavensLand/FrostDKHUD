@@ -587,7 +587,13 @@ function UHUD:CreateHUD()
 			local chainsName, _, cTex = GetSpellInfo(CHAINS_OF_ICE_ID)
 			if name == chainsName or name == "Chains of Ice" then
 				local hasEnemy = UnitExists("target") and UnitCanAttack("player", "target") and not UnitIsDead("target")
-				if not hasEnemy then return end
+				if not hasEnemy then
+					if not UHUD.lastChainsWarn or (now - UHUD.lastChainsWarn) > 1.0 then
+						UHUD.lastChainsWarn = now
+						UHUD:ShowCenterPopup(cTex or "Interface\\Icons\\Spell_Frost_ChainsOfIce", "CHAINS: NO TARGET!", "Select an enemy target", 1.0, 0.55, 0.15)
+					end
+					return
+				end
 				local inRange = IsSpellInRange and IsSpellInRange(chainsName or "Chains of Ice", "target")
 				if inRange == 0 then
 					if not UHUD.lastChainsWarn or (now - UHUD.lastChainsWarn) > 1.0 then
@@ -616,7 +622,13 @@ function UHUD:CreateHUD()
 			local plagueName, _, pTex = GetSpellInfo(PLAGUE_STRIKE_ID)
 			if name == plagueName or name == "Plague Strike" then
 				local hasEnemy = UnitExists("target") and UnitCanAttack("player", "target") and not UnitIsDead("target")
-				if not hasEnemy then return end
+				if not hasEnemy then
+					if not UHUD.lastPlagueWarn or (now - UHUD.lastPlagueWarn) > 1.0 then
+						UHUD.lastPlagueWarn = now
+						UHUD:ShowCenterPopup(pTex or "Interface\\Icons\\Spell_DeathKnight_EmpowerRuneBlade", "PLAGUE: NO TARGET!", "Select an enemy target", 1.0, 0.55, 0.15)
+					end
+					return
+				end
 				local inRange = IsSpellInRange and IsSpellInRange(plagueName or "Plague Strike", "target")
 				if inRange == 0 then
 					if not UHUD.lastPlagueWarn or (now - UHUD.lastPlagueWarn) > 1.0 then
