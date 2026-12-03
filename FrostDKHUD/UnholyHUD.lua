@@ -22,6 +22,7 @@ local STRANGULATE_ID = 47476
 local GNAW_ID = 47481
 local CHAINS_OF_ICE_ID = 45524
 local PLAGUE_STRIKE_ID = 49921
+local PESTILENCE_ID = 50842
 
 local RUNE_COLORS = {
 	[1] = { 0.88, 0.16, 0.22 }, -- Blood
@@ -649,6 +650,41 @@ function UHUD:CreateHUD()
 					if not UHUD.lastPlaguePopup or (now - UHUD.lastPlaguePopup) > 0.6 then
 						UHUD.lastPlaguePopup = now
 						UHUD:ShowCenterPopup(pTex or "Interface\\Icons\\Spell_DeathKnight_EmpowerRuneBlade", "PLAGUED!", "Blood Plague -> " .. (UnitName("target") or "Target"), 0.55, 1.0, 0.35)
+					end
+				end
+				return
+			end
+
+			local pestName, _, pestTex = GetSpellInfo(PESTILENCE_ID)
+			if name == pestName or name == "Pestilence" then
+				local hasEnemy = UnitExists("target") and UnitCanAttack("player", "target") and not UnitIsDead("target")
+				if not hasEnemy then
+					if not UHUD.lastPestWarn or (now - UHUD.lastPestWarn) > 1.0 then
+						UHUD.lastPestWarn = now
+						UHUD:ShowCenterPopup(pestTex or "Interface\\Icons\\Spell_Shadow_PlagueCloud", "PESTILENCE: NO TARGET!", "Select an enemy target", 1.0, 0.55, 0.15)
+					end
+					return
+				end
+				local inRange = IsSpellInRange and IsSpellInRange(pestName or "Pestilence", "target")
+				if inRange == 0 then
+					if not UHUD.lastPestWarn or (now - UHUD.lastPestWarn) > 1.0 then
+						UHUD.lastPestWarn = now
+						UHUD:ShowCenterPopup(pestTex or "Interface\\Icons\\Spell_Shadow_PlagueCloud", "PESTILENCE: OUT OF RANGE!", UnitName("target") or "Target", 1.0, 0.25, 0.25)
+					end
+					return
+				end
+				local usable = IsUsableSpell and IsUsableSpell(pestName or "Pestilence")
+				local start, duration = GetSpellCooldown(pestName or "Pestilence")
+				local onCD = start and start > 0 and duration and duration > 0 and ((start + duration) - now) > 0.15
+				if not usable then
+					if not UHUD.lastPestWarn or (now - UHUD.lastPestWarn) > 1.0 then
+						UHUD.lastPestWarn = now
+						UHUD:ShowCenterPopup(pestTex or "Interface\\Icons\\Spell_Shadow_PlagueCloud", "PESTILENCE: NO RUNE!", "Need Blood/Death rune", 1.0, 0.55, 0.15)
+					end
+				elseif not onCD then
+					if not UHUD.lastPestPopup or (now - UHUD.lastPestPopup) > 0.6 then
+						UHUD.lastPestPopup = now
+						UHUD:ShowCenterPopup(pestTex or "Interface\\Icons\\Spell_Shadow_PlagueCloud", "PESTILENCE!", "Diseases spread -> " .. (UnitName("target") or "Target"), 0.78, 0.35, 1.0)
 					end
 				end
 				return
@@ -1312,6 +1348,16 @@ function UHUD:OnPetSpellEvent(event, unit, spellName)
 			end
 			return
 		end
+
+		local pestName, _, pestTex = GetSpellInfo(PESTILENCE_ID)
+		if spellName == pestName or spellName == "Pestilence" then
+			if not self.lastPestPopup or (now - self.lastPestPopup) > 0.5 then
+				self.lastPestPopup = now
+				local targetName = UnitName("target") or "Target"
+				self:ShowCenterPopup(pestTex or "Interface\\Icons\\Spell_Shadow_PlagueCloud", "PESTILENCE!", "Diseases spread -> " .. targetName, 0.78, 0.35, 1.0)
+			end
+			return
+		end
 		return
 	end
 
@@ -1387,6 +1433,22 @@ function UHUD:OnCombatLogEvent(_, timestamp, subEvent, sourceGUID, sourceName, s
 			if not self.lastPlaguePopup or (now - self.lastPlaguePopup) > 0.5 then
 				self.lastPlaguePopup = now
 				self:ShowCenterPopup(pTex or "Interface\\Icons\\Spell_DeathKnight_EmpowerRuneBlade", "PLAGUED!", "Blood Plague -> " .. (destName or "Target"), 0.55, 1.0, 0.35)
+			end
+		end
+		return
+	end
+
+	-- 3b. Pestilence
+	if isPlayer and (spellId == PESTILENCE_ID or spellName == "Pestilence") then
+		local _, _, pestTex = GetSpellInfo(PESTILENCE_ID)
+		if subEvent == "SPELL_MISSED" then
+			local reason = tostring(extra1 or "MISSED")
+			self:ShowCenterPopup(pestTex or "Interface\\Icons\\Spell_Shadow_PlagueCloud", "PESTILENCE " .. reason .. "!", destName or "Target", 1.0, 0.22, 0.22)
+			PlaySound("igQuestFailed")
+		elseif subEvent == "SPELL_CAST_SUCCESS" then
+			if not self.lastPestPopup or (now - self.lastPestPopup) > 0.5 then
+				self.lastPestPopup = now
+				self:ShowCenterPopup(pestTex or "Interface\\Icons\\Spell_Shadow_PlagueCloud", "PESTILENCE!", "Diseases spread -> " .. (destName or "Target"), 0.78, 0.35, 1.0)
 			end
 		end
 		return

@@ -2661,6 +2661,13 @@ local function OpenOptions(msg)
 			uh:ShowCenterPopup(tex or "Interface\\Icons\\Spell_DeathKnight_EmpowerRuneBlade", "PLAGUED!", "Blood Plague -> TestTarget", 0.55, 1.0, 0.35)
 		end
 		return
+	elseif arg == "pest" or arg == "pestilence" then
+		local uh = E.UnholyDKHUD
+		if uh and uh.ShowCenterPopup then
+			local _, _, tex = GetSpellInfo(50842)
+			uh:ShowCenterPopup(tex or "Interface\\Icons\\Spell_Shadow_PlagueCloud", "PESTILENCE!", "Diseases spread -> TestTarget", 0.78, 0.35, 1.0)
+		end
+		return
 	elseif arg == "flash" then
 		local uh = E.UnholyDKHUD
 		if uh and uh.TriggerFlash then
