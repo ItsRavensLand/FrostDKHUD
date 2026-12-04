@@ -306,6 +306,50 @@ function UHUD:CreateHUD()
 	alertBar:Hide()
 	self.alertBar = alertBar
 
+	-- Player Castbar directly below the HUD (auto-hides when not casting/channeling)
+	local castBar = CreateFrame("StatusBar", nil, f)
+	castBar:SetSize(HUD_WIDTH - 20, 18)
+	castBar:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 20, -4)
+	castBar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+	castBar:SetStatusBarColor(0.25, 0.85, 0.45, 0.95)
+	castBar:SetMinMaxValues(0, 1)
+	castBar:SetValue(0)
+	ApplyBox(castBar, "Default")
+
+	local castIconBox = CreateFrame("Frame", nil, castBar)
+	castIconBox:SetSize(18, 18)
+	castIconBox:SetPoint("RIGHT", castBar, "LEFT", -2, 0)
+	ApplyBox(castIconBox, "Default")
+
+	local castIcon = castIconBox:CreateTexture(nil, "ARTWORK")
+	castIcon:SetPoint("TOPLEFT", castIconBox, "TOPLEFT", 1, -1)
+	castIcon:SetPoint("BOTTOMRIGHT", castIconBox, "BOTTOMRIGHT", -1, 1)
+	castIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	castBar.icon = castIcon
+
+	local castSpark = castBar:CreateTexture(nil, "OVERLAY")
+	castSpark:SetSize(2, 18)
+	castSpark:SetTexture("Interface\\Buttons\\WHITE8X8")
+	castSpark:SetVertexColor(1, 1, 1, 0.9)
+	castBar.spark = castSpark
+
+	local castText = castBar:CreateFontString(nil, "OVERLAY")
+	castText:SetFont(font, 10, "OUTLINE")
+	castText:SetPoint("LEFT", castBar, "LEFT", 5, 0)
+	castText:SetJustifyH("LEFT")
+	castText:SetTextColor(1, 1, 1)
+	castBar.text = castText
+
+	local castTime = castBar:CreateFontString(nil, "OVERLAY")
+	castTime:SetFont(font, 10, "OUTLINE")
+	castTime:SetPoint("RIGHT", castBar, "RIGHT", -5, 0)
+	castTime:SetJustifyH("RIGHT")
+	castTime:SetTextColor(1, 1, 1)
+	castBar.timeText = castTime
+
+	castBar:Hide()
+	self.castBar = castBar
+
 	-- Top Row: Frost Fever, Blood Plague, Bone Shield (centered cleanly)
 	local topRowW = TOP_ICON_SIZE * 3 + 16
 	local topStartX = floor((HUD_WIDTH - topRowW) / 2)
@@ -1224,8 +1268,52 @@ function UHUD:UpdateAlertBar(now)
 	bar:Hide()
 end
 
+function UHUD:UpdateCastBar(now)
+	local bar = self.castBar
+	if not bar then return end
+
+	local name, _, text, texture, startTime, endTime = UnitCastingInfo("player")
+	local isChannel = false
+	if not name then
+		name, _, text, texture, startTime, endTime = UnitChannelInfo("player")
+		isChannel = (name ~= nil)
+	end
+
+	if name and startTime and endTime and endTime > startTime then
+		local startSec = startTime / 1000
+		local endSec = endTime / 1000
+		local total = max(0.05, endSec - startSec)
+		local rem = max(0, endSec - now)
+		local val = isChannel and rem or min(total, max(0, now - startSec))
+
+		bar:SetMinMaxValues(0, total)
+		bar:SetValue(val)
+		if isChannel then
+			bar:SetStatusBarColor(0.20, 0.78, 0.95, 0.95)
+		else
+			bar:SetStatusBarColor(0.25, 0.85, 0.45, 0.95)
+		end
+
+		bar.icon:SetTexture(texture or "Interface\\Icons\\INV_Misc_QuestionMark")
+		bar.text:SetText((text and text ~= "") and text or name)
+		bar.timeText:SetText(format("%.1f / %.1fs", rem, total))
+
+		local pct = min(1, max(0, val / total))
+		bar.spark:ClearAllPoints()
+		bar.spark:SetPoint("CENTER", bar, "LEFT", pct * bar:GetWidth(), 0)
+		bar:Show()
+	else
+		if bar:IsShown() then
+			bar:Hide()
+		end
+	end
+end
+
 function UHUD:OnUpdate(elapsed)
 	if not self.active or not self.frame or not self.frame:IsShown() then return end
+
+	local frameNow = GetTime()
+	self:UpdateCastBar(frameNow)
 
 	if self.flashAlpha and self.flashAlpha > 0 and self.flashFrame then
 		self.flashAlpha = self.flashAlpha - elapsed * 0.85
@@ -1554,6 +1642,7 @@ function UHUD:UpdateSpecMode(announce)
 		self.active = false
 		if self.frame then self.frame:Hide() end
 		if self.alertBar then self.alertBar:Hide() end
+		if self.castBar then self.castBar:Hide() end
 		if self.flashFrame then
 			self.flashAlpha = 0
 			self.flashFrame:Hide()
